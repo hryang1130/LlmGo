@@ -81,6 +81,24 @@ def main() -> None:
         print(f"logits  max|d| = {diff.max().item():.6f}  "
               f"top1 ours={int(logits.argmax())} hf={int(hf_logits.argmax())}")
 
+        # --- decode 路径：teacher forcing 逐步比对 ---
+        print("--- decode steps (teacher forcing) ---")
+        bm2 = BlockManager(64, 256)
+        kv2 = KVCache(cfg["num_hidden_layers"], 64, 256,
+                      cfg["num_key_value_heads"], cfg["head_dim"])
+        seq2 = SequenceKV(bm2)
+        prefix = ids.clone()
+        pos = torch.arange(prefix.shape[1]).unsqueeze(0)
+        ours_l = ours(prefix, pos, kv2, seq2, True)
+        for step in range(6):
+            ref = hf(prefix).logits[:, -1]
+            d = (ours_l - ref).abs().max().item()
+            print(f"step{step}: max|d|={d:.6f} "
+                  f"top1 ours={int(ours_l.argmax())} hf={int(ref.argmax())}")
+            nxt = ours_l.argmax().unsqueeze(0).unsqueeze(0)
+            prefix = torch.cat([prefix, nxt], dim=1)
+            ours_l = ours(nxt, torch.tensor([[prefix.shape[1] - 1]]), kv2, seq2, False)
+
 
 if __name__ == "__main__":
     main()
