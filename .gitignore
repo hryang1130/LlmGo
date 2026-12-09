@@ -30,6 +30,7 @@ Thumbs.db
 .workbuddy/
 
 # 运行日志与临时产物
+logs/
 out_*.log
 out_*.bin
 nul

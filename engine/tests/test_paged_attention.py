@@ -76,9 +76,10 @@ def test_slot_allocated_once_per_forward():
     seq = SequenceKV(BlockManager(8, 4))
 
     ids = torch.randint(0, 50, (1, 5))
-    model(ids, torch.arange(5).unsqueeze(0), cache, seq, True)
+    logits = model(ids, cache, [seq], "prefill")
+    assert logits.shape == (1, 5, 50)  # 全位置 logits
     assert seq.num_tokens == 5
-    model(torch.tensor([[1]]), torch.tensor([[5]]), cache, seq, False)
+    model(torch.tensor([[1]]), cache, [seq], "decode")
     assert seq.num_tokens == 6  # 不是 5 + 2层 + 2层
 
 
