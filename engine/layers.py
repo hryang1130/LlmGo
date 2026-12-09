@@ -63,12 +63,21 @@ def sdpa_attention(
     k: torch.Tensor,  # [B, Tk, Hkv, D]
     v: torch.Tensor,
     causal: bool,
+    attn_mask: torch.Tensor | None = None,  # [B, Tq, Tk] bool，True = 参与注意力
 ) -> torch.Tensor:
-    """SDPA 包装，内部转 [B, H, T, D] 并启用 GQA。"""
+    """SDPA 包装，内部转 [B, H, T, D] 并启用 GQA。
+
+    attn_mask 用于批量 decode：不同序列的有效 KV 长度不同，超出部分
+    （分页池里的脏数据）必须屏蔽。
+    """
     qh = q.transpose(1, 2)
     kh = k.transpose(1, 2)
     vh = v.transpose(1, 2)
+    mask = None if attn_mask is None else attn_mask.unsqueeze(1)  # [B, 1, Tq, Tk]
     out = F.scaled_dot_product_attention(
-        qh, kh, vh, is_causal=causal, enable_gqa=(q.shape[2] != k.shape[2])
+        qh, kh, vh,
+        attn_mask=mask,
+        is_causal=causal and mask is None,
+        enable_gqa=(q.shape[2] != k.shape[2]),
     )
     return out.transpose(1, 2)  # [B, Tq, Hq, D]

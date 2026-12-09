@@ -2,14 +2,15 @@
 //
 // 架构:
 //
-//	client ──HTTP──▶ Go 网关 (Gin) ──HTTP──▶ llama.cpp server (llama-server)
-//	                 │
-//                     ├─ /healthz              网关健康检查 (联动探测 llama-server)
+//	client ──HTTP──▶ Go 网关 (Gin) ──HTTP──▶ 推理后端
+//	                 │                         (一期: llama-server / 二期: engine.server)
+//                     ├─ /healthz              网关健康检查 (联动探测上游)
 //                     ├─ /v1/models            模型列表 (透传)
 //                     └─ /v1/chat/completions  OpenAI 兼容对话接口 (透传, 支持流式)
 //
 // 环境变量:
-//   LLAMA_SERVER_URL  llama-server 地址   (默认 http://127.0.0.1:8081)
+//   ENGINE_URL        推理后端地址      (默认 http://127.0.0.1:8081)
+//   LLAMA_SERVER_URL  兼容旧名, ENGINE_URL 未设时生效
 //   GATEWAY_PORT      网关监听端口        (默认 8080)
 //   DEFAULT_MAX_TOKENS 默认生成上限      (默认 256)
 //   DEFAULT_TEMP      默认温度            (默认 0.8)
@@ -36,7 +37,7 @@ import (
 )
 
 type Config struct {
-	LlamaServerURL   string
+	UpstreamURL      string
 	Port             string
 	DefaultMaxTokens int
 	DefaultTemp      float64
@@ -44,7 +45,7 @@ type Config struct {
 
 func loadConfig() Config {
 	cfg := Config{
-		LlamaServerURL:   envOr("LLAMA_SERVER_URL", "http://127.0.0.1:8081"),
+		UpstreamURL:      envOr("ENGINE_URL", envOr("LLAMA_SERVER_URL", "http://127.0.0.1:8081")),
 		Port:             envOr("GATEWAY_PORT", "8080"),
 		DefaultMaxTokens: envIntOr("DEFAULT_MAX_TOKENS", 256),
 		DefaultTemp:      envFloatOr("DEFAULT_TEMP", 0.8),
@@ -109,7 +110,7 @@ func healthz(cfg Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		upstream := "down"
 		client := http.Client{Timeout: 3 * time.Second}
-		if resp, err := client.Get(cfg.LlamaServerURL + "/health"); err == nil {
+		if resp, err := client.Get(cfg.UpstreamURL + "/health"); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				upstream = "ok"
@@ -122,7 +123,7 @@ func healthz(cfg Config) gin.HandlerFunc {
 		c.JSON(status, gin.H{
 			"gateway":  "ok",
 			"upstream": upstream,
-			"upstream_url": cfg.LlamaServerURL,
+			"upstream_url": cfg.UpstreamURL,
 			"time":     time.Now().Format(time.RFC3339),
 		})
 	}
@@ -161,7 +162,7 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 		}
 
 		upReq, err := http.NewRequestWithContext(c.Request.Context(),
-			http.MethodPost, cfg.LlamaServerURL+"/v1/chat/completions",
+			http.MethodPost, cfg.UpstreamURL+"/v1/chat/completions",
 			bytes.NewReader(out))
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "构造上游请求失败"})
@@ -172,7 +173,7 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 		resp, err := client.Do(upReq)
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{
-				"error": "上游 llama-server 不可达, 请确认已启动: " + cfg.LlamaServerURL,
+				"error": "上游推理服务不可达, 请确认已启动 (ENGINE_URL): " + cfg.UpstreamURL,
 			})
 			return
 		}
@@ -211,9 +212,9 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 
 // genericProxy 透传 /v1/models 等只读端点。
 func genericProxy(cfg Config, path string) gin.HandlerFunc {
-	target, err := url.Parse(cfg.LlamaServerURL)
+	target, err := url.Parse(cfg.UpstreamURL)
 	if err != nil {
-		log.Fatalf("LLAMA_SERVER_URL 无效: %v", err)
+		log.Fatalf("ENGINE_URL 无效: %v", err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	return func(c *gin.Context) {
@@ -267,7 +268,7 @@ func main() {
 
 	go func() {
 		log.Printf("llm-gateway 启动: http://localhost:%s  (上游: %s)",
-			cfg.Port, cfg.LlamaServerURL)
+			cfg.Port, cfg.UpstreamURL)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("网关启动失败: %v", err)
 		}

@@ -1,8 +1,12 @@
 """Qwen3 前向实现（自研，加载 HF 权重）。
 
-M0 约束：batch=1（连续批在 M1 引入）。张量流：
-hidden [1, T, hidden] -> q/k/v proj -> 逐头 QK-RMSNorm -> RoPE
--> 写分页 KV -> SDPA attention -> o_proj -> 残差 -> MLP。
+M0: batch=1 单请求。M1: 支持批量 decode（每条序列独立页表 + 有效长度 mask），
+prefill 仍是单条序列整段执行（chunked prefill 留到 M3 与 decode 混合）。
+
+张量流：
+hidden [B, T, hidden] -> q/k/v proj -> 逐头 QK-RMSNorm -> RoPE
+-> 写分页 KV -> SDPA attention（prefill 用局部 K/V + causal；
+decode 从页池 gather + 长度 mask）-> o_proj -> 残差 -> MLP。
 权重 key 与 HF 去 "model." 前缀后一一对应。
 """
 
@@ -10,12 +14,45 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 
 from ..cache import KVCache, SequenceKV
 from ..layers import RMSNorm, RotaryEmbedding, sdpa_attention
+
+
+@dataclass
+class KVBatch:
+    """一次 forward 的 KV 视图。
+
+    slots       [B, T]  本次要写的物理槽（所有层共用同一组槽，每层写自己的池切片）
+    mode        "prefill" | "decode"
+    block_tables[B, P]  仅 decode 用：每条序列的页表（右侧 padding 复用页 0，被 mask 屏蔽）
+    seq_lens    [B]     仅 decode 用：各序列已写入的 token 数（含本步）
+    """
+
+    slots: torch.Tensor
+    mode: str
+    block_tables: torch.Tensor | None = None
+    seq_lens: torch.Tensor | None = None
+
+    @staticmethod
+    def build(
+        seqs: list[SequenceKV], slots: torch.Tensor, mode: str, device: torch.device
+    ) -> "KVBatch":
+        if mode == "decode":
+            max_pages = max(1, max(len(s.block_table) for s in seqs))
+            bt = torch.zeros((len(seqs), max_pages), dtype=torch.long, device=device)
+            for i, s in enumerate(seqs):
+                if s.block_table:
+                    bt[i, : len(s.block_table)] = torch.tensor(
+                        s.block_table, dtype=torch.long, device=device
+                    )
+            seq_lens = torch.tensor([s.num_tokens for s in seqs], dtype=torch.long, device=device)
+            return KVBatch(slots=slots, mode=mode, block_tables=bt, seq_lens=seq_lens)
+        return KVBatch(slots=slots, mode=mode)
 
 
 class Qwen3Attention(nn.Module):
@@ -36,16 +73,13 @@ class Qwen3Attention(nn.Module):
 
     def forward(
         self,
-        hidden: torch.Tensor,  # [1, T, hidden]
-        positions: torch.Tensor,  # [1, T]
+        hidden: torch.Tensor,  # [B, T, hidden]
+        positions: torch.Tensor,  # [B, T]
         layer_idx: int,
         kv_cache: KVCache,
-        seq_kv: SequenceKV,
-        slots: torch.Tensor,  # [T] 本次 forward 所有层共用的物理槽
-        is_prefill: bool,
+        kb: KVBatch,
     ) -> torch.Tensor:
         B, T, _ = hidden.shape
-        assert B == 1, "M0 仅支持 batch=1"
         q = self.q_proj(hidden).view(B, T, self.num_heads, self.head_dim)
         k = self.k_proj(hidden).view(B, T, self.num_kv_heads, self.head_dim)
         v = self.v_proj(hidden).view(B, T, self.num_kv_heads, self.head_dim)
@@ -54,15 +88,25 @@ class Qwen3Attention(nn.Module):
         q = self.rotary(q, positions)
         k = self.rotary(k, positions)
 
-        kv_cache.write(layer_idx, slots, k[0], v[0])
+        # 写分页 KV：本次 forward 的 B*T 个 token 各自落到 slots 指定的物理槽
+        kv_cache.write(
+            layer_idx,
+            kb.slots.reshape(-1),
+            k.reshape(-1, self.num_kv_heads, self.head_dim),
+            v.reshape(-1, self.num_kv_heads, self.head_dim),
+        )
 
-        if is_prefill:
+        if kb.mode == "prefill":
+            assert B == 1, "prefill 仍按单序列整段执行（M3 引入 chunked prefill）"
             out = sdpa_attention(q, k, v, causal=True)
         else:
-            k_all, v_all = kv_cache.gather(
-                layer_idx, seq_kv.block_table, seq_kv.num_tokens
+            assert T == 1, "decode 每步每序列只进 1 个 token"
+            k_all, v_all = kv_cache.gather_batched(layer_idx, kb.block_tables, kb.seq_lens)
+            mask = torch.arange(k_all.shape[1], device=k_all.device).unsqueeze(0) < \
+                kb.seq_lens.unsqueeze(1)  # [B, Lmax]
+            out = sdpa_attention(
+                q, k_all, v_all, causal=False, attn_mask=mask.unsqueeze(1)
             )
-            out = sdpa_attention(q, k_all.unsqueeze(0), v_all.unsqueeze(0), causal=False)
         return self.o_proj(out.reshape(B, T, self.num_heads * self.head_dim))
 
 
@@ -88,10 +132,9 @@ class Qwen3DecoderLayer(nn.Module):
         self.input_layernorm = RMSNorm(cfg["hidden_size"], eps)
         self.post_attention_layernorm = RMSNorm(cfg["hidden_size"], eps)
 
-    def forward(self, hidden, positions, layer_idx, kv_cache, seq_kv, slots, is_prefill):
+    def forward(self, hidden, positions, layer_idx, kv_cache, kb):
         hidden = hidden + self.self_attn(
-            self.input_layernorm(hidden), positions, layer_idx,
-            kv_cache, seq_kv, slots, is_prefill,
+            self.input_layernorm(hidden), positions, layer_idx, kv_cache, kb
         )
         hidden = hidden + self.mlp(self.post_attention_layernorm(hidden))
         return hidden
@@ -131,27 +174,44 @@ class Qwen3ForCausalLM(nn.Module):
         model.eval()
         return model
 
-    def num_kv_pages_needed(self, num_tokens: int, page_size: int) -> int:
-        return -(-num_tokens // page_size)
+    @property
+    def device(self) -> torch.device:
+        return self.embed_tokens.weight.device
 
     @torch.no_grad()
     def forward(
         self,
-        input_ids: torch.Tensor,  # [1, T]
-        positions: torch.Tensor,  # [1, T]
+        input_ids: torch.Tensor,  # [B, T]
         kv_cache: KVCache,
-        seq_kv: SequenceKV,
-        is_prefill: bool,
+        seqs: list[SequenceKV],
+        mode: str = "prefill",
     ) -> torch.Tensor:
-        """返回最后一个位置的 logits [1, vocab]。"""
+        """返回全位置 logits [B, T, vocab]（调用方取 [:, -1] 采样）。
+
+        slots 由这里统一分配：每次 forward 只按 token 数递增一次，所有层共用。
+        M0 曾把 slot 分配放进每层 attention，导致 num_tokens 按层数放大。
+        """
+        B, T = input_ids.shape
+        assert len(seqs) == B, "seqs 与 batch 维必须一一对应"
+        dev = self.device
         hidden = self.embed_tokens(input_ids)
-        T = input_ids.shape[1]
-        # 物理槽每次 forward 只分配一次，所有层共用（每层各自写自己的 KV 池切片）
-        slots = seq_kv.append_slots(T).to(hidden.device)
+
+        if mode == "prefill":
+            positions = torch.arange(T, device=dev).unsqueeze(0).expand(B, T)
+        else:
+            assert T == 1, "decode 每步 1 token"
+            positions = torch.tensor(
+                [[s.num_tokens] for s in seqs], dtype=torch.long, device=dev
+            )
+
+        slots = torch.stack([s.append_slots(T) for s in seqs]).to(dev)  # [B, T]
+        kb = KVBatch.build(seqs, slots, mode, dev)
         for i, layer in enumerate(self.layers):
-            hidden = layer(hidden, positions, i, kv_cache, seq_kv, slots, is_prefill)
-        hidden = self.norm(hidden[:, -1:, :])
-        return self.lm_head(hidden)
+            hidden = layer(hidden, positions, i, kv_cache, kb)
+        return self.lm_head(self.norm(hidden))
+
+    def num_kv_pages_needed(self, num_tokens: int, page_size: int) -> int:
+        return -(-num_tokens // page_size)
 
 
 def _strip_prefix(state: dict) -> dict:

@@ -50,6 +50,10 @@ class BlockManager:
     def num_free_pages(self) -> int:
         return len(self._free)
 
+    def pages_for(self, num_tokens: int) -> int:
+        """容纳 num_tokens 个 token 需要的总页数（准入控制用）。"""
+        return -(-num_tokens // self.page_size)
+
     def _check(self, page: int) -> None:
         if not 0 <= page < self.num_pages:
             raise IndexError(f"非法页号 {page}")
@@ -105,6 +109,23 @@ class KVCache:
         pages = torch.tensor(block_table, dtype=torch.long, device=self.k.device)
         k = self.k[layer_idx, pages].reshape(-1, *self.k.shape[3:])[:num_tokens]
         v = self.v[layer_idx, pages].reshape(-1, *self.v.shape[3:])[:num_tokens]
+        return k, v
+
+    def gather_batched(
+        self,
+        layer_idx: int,
+        block_tables: torch.Tensor,  # [B, P] 每条序列自己的页表
+        seq_lens: torch.Tensor,  # [B] 各序列有效 token 数（含本步）
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """批量 gather：返回 [B, Lmax, num_kv_heads, head_dim]，超出 seq_lens 的位置是脏数据，
+        由调用方用 attention mask 屏蔽（M1 的正确性优先路径；M2 换 paged attention 内核）。"""
+        ps = self.page_size
+        max_pages = int((int(seq_lens.max()) + ps - 1) // ps)
+        bt = block_tables[:, :max_pages]
+        k = self.k[layer_idx][bt]  # [B, P, page_size, H, D]
+        v = self.v[layer_idx][bt]
+        k = k.reshape(k.shape[0], -1, *self.k.shape[3:])
+        v = v.reshape(v.shape[0], -1, *self.v.shape[3:])
         return k, v
 
 
