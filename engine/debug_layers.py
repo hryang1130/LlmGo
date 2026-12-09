@@ -65,8 +65,9 @@ def main() -> None:
         seq = SequenceKV(bm)
         pos = torch.arange(ids.shape[1]).unsqueeze(0)
         worst = (None, 0.0)
+        p_slots = seq.append_slots(ids.shape[1])
         for i, layer in enumerate(ours.layers):
-            hidden = layer(hidden, pos, i, kv, seq, True)
+            hidden = layer(hidden, pos, i, kv, seq, p_slots, True)
             d = (hidden - captured[f"layer{i}"]).abs().max().item()
             if d > worst[1]:
                 worst = (i, d)
@@ -115,10 +116,11 @@ def main() -> None:
                     h.remove()
 
                 h_dec = ours.embed_tokens(nxt)
+                d_slots = seq2.append_slots(1)
                 worst = (None, 0.0)
                 for i, layer in enumerate(ours.layers):
                     h_dec = layer(h_dec, torch.tensor([[prompt_len]]),
-                                  i, kv2, seq2, False)
+                                  i, kv2, seq2, d_slots, False)
                     dd = (h_dec - cap2[f"L{i}"]).abs().max().item()
                     if dd > worst[1]:
                         worst = (i, dd)

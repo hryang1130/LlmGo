@@ -41,6 +41,7 @@ class Qwen3Attention(nn.Module):
         layer_idx: int,
         kv_cache: KVCache,
         seq_kv: SequenceKV,
+        slots: torch.Tensor,  # [T] 本次 forward 所有层共用的物理槽
         is_prefill: bool,
     ) -> torch.Tensor:
         B, T, _ = hidden.shape
@@ -53,7 +54,6 @@ class Qwen3Attention(nn.Module):
         q = self.rotary(q, positions)
         k = self.rotary(k, positions)
 
-        slots = seq_kv.append_slots(T).to(hidden.device)
         kv_cache.write(layer_idx, slots, k[0], v[0])
 
         if is_prefill:
@@ -88,9 +88,10 @@ class Qwen3DecoderLayer(nn.Module):
         self.input_layernorm = RMSNorm(cfg["hidden_size"], eps)
         self.post_attention_layernorm = RMSNorm(cfg["hidden_size"], eps)
 
-    def forward(self, hidden, positions, layer_idx, kv_cache, seq_kv, is_prefill):
+    def forward(self, hidden, positions, layer_idx, kv_cache, seq_kv, slots, is_prefill):
         hidden = hidden + self.self_attn(
-            self.input_layernorm(hidden), positions, layer_idx, kv_cache, seq_kv, is_prefill
+            self.input_layernorm(hidden), positions, layer_idx,
+            kv_cache, seq_kv, slots, is_prefill,
         )
         hidden = hidden + self.mlp(self.post_attention_layernorm(hidden))
         return hidden
@@ -144,8 +145,11 @@ class Qwen3ForCausalLM(nn.Module):
     ) -> torch.Tensor:
         """返回最后一个位置的 logits [1, vocab]。"""
         hidden = self.embed_tokens(input_ids)
+        T = input_ids.shape[1]
+        # 物理槽每次 forward 只分配一次，所有层共用（每层各自写自己的 KV 池切片）
+        slots = seq_kv.append_slots(T).to(hidden.device)
         for i, layer in enumerate(self.layers):
-            hidden = layer(hidden, positions, i, kv_cache, seq_kv, is_prefill)
+            hidden = layer(hidden, positions, i, kv_cache, seq_kv, slots, is_prefill)
         hidden = self.norm(hidden[:, -1:, :])
         return self.lm_head(hidden)
 

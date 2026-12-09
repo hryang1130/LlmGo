@@ -60,6 +60,28 @@ def test_swapped_physical_pages():
     assert torch.equal(va, vb)
 
 
+def test_slot_allocated_once_per_forward():
+    """回归：物理槽必须每次 forward 只分配一次（曾误在每层 attention 内分配，
+    28 层把 num_tokens 加了 28 倍，decode 时从缓存 gather 出错乱序列）。"""
+    from engine.models.qwen3 import Qwen3ForCausalLM
+
+    cfg = dict(
+        hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=8,
+        vocab_size=50, max_position_embeddings=64, rope_theta=10000.0,
+        rms_norm_eps=1e-6, tie_word_embeddings=True,
+    )
+    model = Qwen3ForCausalLM(cfg)
+    cache = KVCache(2, 8, 4, 2, 8)
+    seq = SequenceKV(BlockManager(8, 4))
+
+    ids = torch.randint(0, 50, (1, 5))
+    model(ids, torch.arange(5).unsqueeze(0), cache, seq, True)
+    assert seq.num_tokens == 5
+    model(torch.tensor([[1]]), torch.tensor([[5]]), cache, seq, False)
+    assert seq.num_tokens == 6  # 不是 5 + 2层 + 2层
+
+
 def test_gqa_expansion():
     torch.manual_seed(3)
     q = torch.randn(1, 5, 8, 16)
