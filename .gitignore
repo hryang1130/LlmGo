@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-engine/
 venv/
 
 # 模型与产物 (体积大, 不入库)
