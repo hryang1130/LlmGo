@@ -28,9 +28,9 @@ def test_refcount_and_double_free():
     p = bm.allocate()
     bm.incref(p)
     bm.free(p)
-    assert bm.num_free_pages == 0  # 还有引用，不回收
+    assert bm.num_free_pages == 1  # 仍有 1 个引用，页不回收（另有 1 页从未分配）
     bm.free(p)
-    assert bm.num_free_pages == 1
+    assert bm.num_free_pages == 2
     with pytest.raises(AssertionError):
         bm.free(p)  # 重复释放
 
