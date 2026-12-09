@@ -30,7 +30,10 @@ def hf_greedy_logits(model_path: str, prompt: str, n_tokens: int) -> list[torch.
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_path)
-    hf = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.float32)
+    try:  # transformers>=5 用 dtype=，4.x 用 torch_dtype=
+        hf = AutoModelForCausalLM.from_pretrained(model_path, dtype=torch.float32)
+    except TypeError:
+        hf = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.float32)
     hf.eval()
     ids = tok.encode(prompt, return_tensors="pt")
     with torch.no_grad():
