@@ -95,7 +95,38 @@ def main() -> None:
             d = (ours_l - ref).abs().max().item()
             print(f"step{step}: max|d|={d:.6f} "
                   f"top1 ours={int(ours_l.argmax())} hf={int(ref.argmax())}")
+
             nxt = ours_l.argmax().unsqueeze(0).unsqueeze(0)
+            if step == 0:  # 逐层定位：第 1 个 decode step（token nxt，位置 len(prefix)）
+                prompt_len = prefix.shape[1]
+                prefix2 = torch.cat([prefix, nxt], dim=1)
+                cap2: dict[str, torch.Tensor] = {}
+
+                def hook2(i):
+                    def f(_m, _inp, out):
+                        t = out[0] if isinstance(out, tuple) else out
+                        cap2[f"L{i}"] = t[:, -1:].detach().clone()
+                    return f
+
+                hs = [hf.model.layers[i].register_forward_hook(hook2(i))
+                      for i in range(len(hf.model.layers))]
+                hf(prefix2)
+                for h in hs:
+                    h.remove()
+
+                h_dec = ours.embed_tokens(nxt)
+                worst = (None, 0.0)
+                for i, layer in enumerate(ours.layers):
+                    h_dec = layer(h_dec, torch.tensor([[prompt_len]]),
+                                  i, kv2, seq2, False)
+                    dd = (h_dec - cap2[f"L{i}"]).abs().max().item()
+                    if dd > worst[1]:
+                        worst = (i, dd)
+                    if i < 3 or dd > 0.01:
+                        print(f"  decode layer{i:<3} max|d|={dd:.6f}")
+                print(f"  decode worst layer={worst[0]} err={worst[1]:.6f}")
+                return
+
             prefix = torch.cat([prefix, nxt], dim=1)
             ours_l = ours(nxt, torch.tensor([[prefix.shape[1] - 1]]), kv2, seq2, False)
 
