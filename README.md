@@ -12,12 +12,12 @@ On a ModelScope GPU notebook, clone the repo and run these commands from the rep
 git clone <repo-url>
 cd LlmGo
 python -m pip install modelscope transformers safetensors
-python -m engine.bench_interference   # downloads Qwen3-0.6B and runs the benchmark
+python run.py   # downloads Qwen3-0.6B and runs the benchmark
 ```
 
-The benchmark downloads Qwen3-0.6B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
+`run.py` is a thin entry that calls `engine.bench_interference` (equivalent to `python -m engine.bench_interference`). The benchmark downloads Qwen3-0.6B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
 
-For a local offline check without weights, run `python -m engine.bench_interference --smoke-test` (needs only PyTorch and safetensors). CPU regression tests run with `python -m pytest engine/tests -q`.
+For a local offline check without weights, run `python run.py --smoke-test` (needs only PyTorch and safetensors). CPU regression tests run with `python -m pytest engine/tests -q`.
 
 ## Start the inference service
 

@@ -1,11 +1,11 @@
 # LlmGo 单卡干扰实验 · 魔搭 GPU 运行指南
 
-**克隆仓库，在仓库根目录用模块入口执行。** 实验代码在 `engine/bench_interference.py`，它会引用 engine 内的其他模块（config / cache / core 等），无需生成单文件。
+**克隆仓库，在仓库根目录执行 `python run.py`。** 根目录的 `run.py` 是薄入口，内部调用 `engine/bench_interference.py`，后者会引用 engine 内的其他模块（config / cache / core 等），无需生成单文件。
 
 ```bash
 git clone <repo-url>
 cd LlmGo
-python -m engine.bench_interference
+python run.py
 ```
 
 ## 1. 在魔搭运行
@@ -38,9 +38,9 @@ python -m engine.bench_interference
 
 | 需要 | 操作 |
 |---|---|
-| 已有本地 HF 格式权重 | `python -m engine.bench_interference --model /实际路径/Qwen3-0.6B`，跳过魔搭下载 |
-| 增加重复次数 | `python -m engine.bench_interference --rounds 6`，共 18 组测量 |
-| 本地离线验证 | `python -m engine.bench_interference --smoke-test`，只需 PyTorch 和 safetensors。输出标记为 `cpu_smoke`，仅用于检查流程 |
+| 已有本地 HF 格式权重 | `python run.py --model /实际路径/Qwen3-0.6B`，跳过魔搭下载 |
+| 增加重复次数 | `python run.py --rounds 6`，共 18 组测量 |
+| 本地离线验证 | `python run.py --smoke-test`，只需 PyTorch 和 safetensors。输出标记为 `cpu_smoke`，仅用于检查流程 |
 | 缺少 Python 依赖 | 在 GPU 镜像默认终端运行 `python -m pip install modelscope transformers safetensors`。保留镜像自带的 CUDA 版 PyTorch |
 | 未检测到 CUDA | 核实进入了免费 GPU 环境，运行 `nvidia-smi` 查看设备。脚本不会静默改跑 CPU |
 | `REVIEW_REQUIRED` | 数值或页回收需复核。下载 ZIP，先看 `check.json` 与 `summary.json` |
