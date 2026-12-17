@@ -1,27 +1,6 @@
-# ================= LLM 全链路工作流: 训练 → 推理 → 量化 → 部署 =================
-# Python 工具链依赖 (建议 Python 3.10+)
-# 安装: pip install -r requirements.txt
-
-torch>=2.2
-transformers>=4.44
-accelerate>=1.1.0
-tokenizers>=0.19
-numpy
-pyyaml
-tqdm
-sentencepiece
+# Qwen3 inference and GPU experiments
+torch>=2.8
+transformers>=4.51
 safetensors
-
-# --- 后训练 (SFT) ---
-peft>=0.13            # LoRA / QLoRA 适配器, pipeline/sft.py 使用
-
-# --- QLoRA 微调 Qwen2.5 (finetune_qlora.py, GPU) ---
-bitsandbytes>=0.45    # 4bit 量化加载 (Windows/Py3.11 建议 0.45.x)
-datasets>=2.20
-huggingface_hub
-
-# --- GGUF 导出与量化校验 ---
-gguf>=0.10             # 写 GGUF 与读取词表元数据 (pipeline/write_gguf.py, spec_decode.py)
-
-# --- 评测可选依赖 ---
-psutil                 # eval.py 读取 llama-server 常驻内存 (缺失时该项显示为 —)
+modelscope
+pytest

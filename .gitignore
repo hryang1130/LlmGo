@@ -8,7 +8,6 @@ venv/
 # 模型与产物 (体积大, 不入库)
 /models/
 out/
-*.gguf
 *.safetensors
 *.bin
 
@@ -34,5 +33,3 @@ logs/
 out_*.log
 out_*.bin
 nul
-# 数据集 (可从 HF 镜像重新下载)
-data/alpaca-zh/

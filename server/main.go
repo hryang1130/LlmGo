@@ -1,19 +1,20 @@
-// llm-gateway —— 部署阶段 (4/4) 的 Go 推理网关
+// llm-gateway 为 LlmGo 的 Python 推理服务转发 HTTP 与 SSE 请求。
 //
 // 架构:
 //
-//	client ──HTTP──▶ Go 网关 (Gin) ──HTTP──▶ 推理后端
-//	                 │                         (一期: llama-server / 二期: engine.server)
-//                     ├─ /healthz              网关健康检查 (联动探测上游)
-//                     ├─ /v1/models            模型列表 (透传)
-//                     └─ /v1/chat/completions  OpenAI 兼容对话接口 (透传, 支持流式)
+//		client ──HTTP──▶ Go 网关 (Gin) ──HTTP──▶ 推理后端
+//		                 │                          (engine.server)
+//	                    ├─ /healthz              网关健康检查 (联动探测上游)
+//	                    ├─ /v1/models            模型列表 (透传)
+//	                    └─ /v1/chat/completions  OpenAI 兼容对话接口 (透传, 支持流式)
 //
 // 环境变量:
-//   ENGINE_URL        推理后端地址      (默认 http://127.0.0.1:8081)
-//   LLAMA_SERVER_URL  兼容旧名, ENGINE_URL 未设时生效
-//   GATEWAY_PORT      网关监听端口        (默认 8080)
-//   DEFAULT_MAX_TOKENS 默认生成上限      (默认 256)
-//   DEFAULT_TEMP      默认温度            (默认 0.8)
+//
+//	ENGINE_URL        推理后端地址      (默认 http://127.0.0.1:8081)
+//	LLAMA_SERVER_URL  兼容旧名, ENGINE_URL 未设时生效
+//	GATEWAY_PORT      网关监听端口        (默认 8080)
+//	DEFAULT_MAX_TOKENS 默认生成上限      (默认 256)
+//	DEFAULT_TEMP      默认温度            (默认 0.8)
 package main
 
 import (
@@ -28,7 +29,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -105,7 +105,7 @@ func corsMiddleware() gin.HandlerFunc {
 
 // ---------- 处理器 ----------
 
-// healthz 网关自身健康检查, 同时探测上游 llama-server。
+// healthz 同时探测上游执行器。
 func healthz(cfg Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		upstream := "down"
@@ -121,15 +121,15 @@ func healthz(cfg Config) gin.HandlerFunc {
 			status = http.StatusServiceUnavailable
 		}
 		c.JSON(status, gin.H{
-			"gateway":  "ok",
-			"upstream": upstream,
+			"gateway":      "ok",
+			"upstream":     upstream,
 			"upstream_url": cfg.UpstreamURL,
-			"time":     time.Now().Format(time.RFC3339),
+			"time":         time.Now().Format(time.RFC3339),
 		})
 	}
 }
 
-// chatCompletions OpenAI 兼容接口: 补全默认参数后透传给 llama-server。
+// chatCompletions 补全默认参数后转发给推理服务。
 // 支持 stream=true 的 SSE 流式透传。
 func chatCompletions(cfg Config) gin.HandlerFunc {
 	client := &http.Client{Timeout: 10 * time.Minute}
@@ -234,33 +234,6 @@ func main() {
 	r.POST("/v1/chat/completions", chatCompletions(cfg))
 	r.POST("/v1/completions", chatCompletions(cfg))
 
-	// 可视化工作流: 节点定义 + 执行引擎 (SSE 日志) + 取消
-	runner := newWorkflowRunner()
-	r.GET("/api/workflow", runner.handleGetWorkflow)
-	r.POST("/api/run", runner.handleRun)
-	r.POST("/api/cancel", runner.handleCancel)
-	// 阶段报告: 列表 + 单篇 Markdown 原文
-	r.GET("/api/reports", runner.handleListReports)
-	r.GET("/api/reports/content", runner.handleReportContent)
-
-	// 工作流前端 (节点编辑器)
-	webDir := envOr("WEB_DIR", "../web")
-	if abs, err := filepath.Abs(webDir); err == nil {
-		webDir = abs
-	}
-	if info, err := os.Stat(webDir); err == nil && info.IsDir() {
-		r.Static("/web", webDir)
-		r.GET("/", func(c *gin.Context) {
-			c.Redirect(http.StatusFound, "/web/")
-		})
-		r.GET("/web", func(c *gin.Context) {
-			c.Redirect(http.StatusFound, "/web/")
-		})
-		log.Printf("工作流界面: http://localhost:%s/web/", cfg.Port)
-	} else {
-		log.Printf("未找到前端目录 %s, 工作流界面不可用", webDir)
-	}
-
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,
 		Handler: r,
@@ -279,8 +252,6 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 	log.Println("正在关闭网关 ...")
-	// 一并停掉 deploy 节点拉起的 llama-server, 避免留下占用 8081 的僵尸进程
-	runner.stopLlamaServer()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

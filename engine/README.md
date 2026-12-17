@@ -1,6 +1,6 @@
 # LlmGo Engine（二期）：自研单卡推理执行器
 
-替换一期 llama-server 的自研推理后端。设计文档：[`../../docs/03-single-gpu-fused-pd-engine.md`](../../docs/03-single-gpu-fused-pd-engine.md)。
+替换一期 llama-server 的自研推理后端。设计文档：[`../docs/archive/03-single-gpu-fused-pd-engine.md`](../docs/archive/03-single-gpu-fused-pd-engine.md)。
 
 ## 当前进度：M1 完成（连续批 + HTTP 执行器 + 压测）
 

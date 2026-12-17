@@ -1,4 +1,4 @@
-# 阶段 4: 部署 (Go 网关)
+# LlmGo 推理网关
 FROM golang:1.22-alpine AS builder
 
 WORKDIR /src

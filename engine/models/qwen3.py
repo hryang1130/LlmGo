@@ -1,7 +1,7 @@
 """Qwen3 前向实现（自研，加载 HF 权重）。
 
 M0: batch=1 单请求。M1: 支持批量 decode（每条序列独立页表 + 有效长度 mask），
-prefill 仍是单条序列整段执行（chunked prefill 留到 M3 与 decode 混合）。
+prefill 支持单序列整段或分块追加，调度策略由调用方决定。
 
 张量流：
 hidden [B, T, hidden] -> q/k/v proj -> 逐头 QK-RMSNorm -> RoPE
@@ -37,6 +37,9 @@ class KVBatch:
     mode: str
     block_tables: torch.Tensor | None = None
     seq_lens: torch.Tensor | None = None
+    prefix_pages: list[int] | None = None
+    prefix_len: int = 0
+    causal_mask: torch.Tensor | None = None
 
     @staticmethod
     def build(
@@ -52,6 +55,16 @@ class KVBatch:
                     )
             seq_lens = torch.tensor([s.num_tokens for s in seqs], dtype=torch.long, device=device)
             return KVBatch(slots=slots, mode=mode, block_tables=bt, seq_lens=seq_lens)
+        assert len(seqs) == 1, "prefill 一次处理一条序列"
+        total = seqs[0].num_tokens
+        past = total - slots.shape[1]
+        if past:
+            # 所有层共享一次构造的绝对位置掩码。当前块的 KV 也已写入池。
+            mask = torch.arange(total, device=device)[None, :] <= torch.arange(
+                past, total, device=device
+            )[:, None]
+            return KVBatch(slots, mode, prefix_pages=seqs[0].block_table,
+                           prefix_len=past, causal_mask=mask[None])
         return KVBatch(slots=slots, mode=mode)
 
 
@@ -97,8 +110,12 @@ class Qwen3Attention(nn.Module):
         )
 
         if kb.mode == "prefill":
-            assert B == 1, "prefill 仍按单序列整段执行（M3 引入 chunked prefill）"
-            out = sdpa_attention(q, k, v, causal=True)
+            if kb.prefix_len:
+                keys, values = kv_cache.gather(layer_idx, kb.prefix_pages, kb.prefix_len + T)
+                out = sdpa_attention(q, keys[None], values[None], causal=False,
+                                     attn_mask=kb.causal_mask)
+            else:
+                out = sdpa_attention(q, k, v, causal=True)
         else:
             assert T == 1, "decode 每步每序列只进 1 个 token"
             k_all, v_all = kv_cache.gather_batched(layer_idx, kb.block_tables, kb.seq_lens)
@@ -197,7 +214,8 @@ class Qwen3ForCausalLM(nn.Module):
         hidden = self.embed_tokens(input_ids)
 
         if mode == "prefill":
-            positions = torch.arange(T, device=dev).unsqueeze(0).expand(B, T)
+            past = seqs[0].num_tokens
+            positions = torch.arange(past, past + T, device=dev).unsqueeze(0).expand(B, T)
         else:
             assert T == 1, "decode 每步 1 token"
             positions = torch.tensor(

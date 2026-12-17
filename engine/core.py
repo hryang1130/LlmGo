@@ -42,7 +42,10 @@ class ModelCore:
         if self._tokenizer is None:
             from transformers import AutoTokenizer
 
-            self._tokenizer = AutoTokenizer.from_pretrained(self.config.model_path)
+            # 强制离线：词表已在下载阶段落入本地，禁止联网补拉（会卡死）。
+            self._tokenizer = AutoTokenizer.from_pretrained(
+                self.config.model_path, local_files_only=True
+            )
         return self._tokenizer
 
     # ---- 调度器接口 ----
