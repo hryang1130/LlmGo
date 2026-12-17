@@ -12,13 +12,12 @@
 git clone <repo-url>
 cd LlmGo
 python -m pip install modelscope transformers safetensors
-python engine/scripts/build_modelscope_probe.py   # 生成 out/modelscope/run.py
-python out/modelscope/run.py                      # 下载 Qwen3-0.6B 并运行 benchmark
+python -m engine.bench_interference   # 下载 Qwen3-0.6B 并运行 benchmark
 ```
 
-`run.py` 将引擎代码打包成单文件，因此也可以只上传 `out/modelscope/run.py`，在其所在目录执行 `python run.py`。脚本从魔搭下载 Qwen3-0.6B（支持时优先 BF16，否则 FP16），用 4 条短请求对照无干扰、2048 token 整段输入和 512 token 分块输入三种场景，每组运行 3 轮，当前目录生成包含逐步记录和汇总表的 ZIP。
+脚本从魔搭下载 Qwen3-0.6B（支持时优先 BF16，否则 FP16），用 4 条短请求对照无干扰、2048 token 整段输入和 512 token 分块输入三种场景，每组运行 3 轮，当前目录生成包含逐步记录和汇总表的 ZIP。
 
-无需权重的本地离线自检：`python out/modelscope/run.py --smoke-test`（仅需 PyTorch 和 safetensors）。CPU 回归测试：`python -m pytest engine/tests -q`。
+无需权重的本地离线自检：`python -m engine.bench_interference --smoke-test`（仅需 PyTorch 和 safetensors）。CPU 回归测试：`python -m pytest engine/tests -q`。
 
 ## 启动推理服务
 

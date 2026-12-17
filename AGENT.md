@@ -63,8 +63,7 @@ files; only prose differs.
 
 - Use Python 3.10+ and the dependencies in `requirements.txt`.
 - Run `python -m pytest engine/tests -q` from the repository root.
-- Keep the engine source under `engine/`. Regenerate the standalone experiment using
-  `python engine/scripts/build_modelscope_probe.py` and verify it with
-  `python out/modelscope/run.py --smoke-test`.
+- Keep the engine source under `engine/`. The benchmark entry is a module,
+  `python -m engine.bench_interference` (add `--smoke-test` for an offline check).
 - The Go gateway lives in `server/`. Use Go 1.22+ and run `go test ./...` there.
 - Keep weights in `models/` and generated reports in `out/`. Never commit either.
