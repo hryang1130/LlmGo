@@ -1,6 +1,6 @@
 # LlmGo 单卡干扰实验 · 魔搭 GPU 运行指南
 
-**克隆仓库，在仓库根目录执行 `python run.py`。** 根目录的 `run.py` 是薄入口，内部调用 `engine/bench_interference.py`，后者会引用 engine 内的其他模块（config / cache / core 等），无需生成单文件。
+**克隆仓库，在仓库根目录执行 `python run.py`。** 根目录的 `run.py` 定义 `main()` 负责编排，实验逻辑在 `engine/bench_interference.py`，后者引用 engine 内的其他模块（config / cache / core 等）。
 
 ```bash
 git clone <repo-url>
@@ -46,4 +46,4 @@ python run.py
 | `REVIEW_REQUIRED` | 数值或页回收需复核。下载 ZIP，先看 `check.json` 与 `summary.json` |
 | `LLMGO_FAILED` | 下载诊断 ZIP，查看 `error.txt`。若脚本在导入阶段失败而没有生成 ZIP，保留终端异常末尾。暂时不排查时先停机 |
 
-实验代码直接维护在 `engine/bench_interference.py` 与它引用的 engine 模块中，无需额外的生成步骤。
+编排入口在根目录 `run.py`，实验逻辑维护在 `engine/bench_interference.py` 与它引用的 engine 模块中。

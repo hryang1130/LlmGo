@@ -63,7 +63,8 @@ files; only prose differs.
 
 - Use Python 3.10+ and the dependencies in `requirements.txt`.
 - Run `python -m pytest engine/tests -q` from the repository root.
-- Keep the engine source under `engine/`. The benchmark entry is `python run.py`
-  (a thin wrapper over `engine.bench_interference`; add `--smoke-test` for an offline check).
+- Keep the engine source under `engine/`. The benchmark entry is `python run.py`,
+  which defines `main()` and orchestrates the experiment in `engine/bench_interference.py`
+  (add `--smoke-test` for an offline check).
 - The Go gateway lives in `server/`. Use Go 1.22+ and run `go test ./...` there.
 - Keep weights in `models/` and generated reports in `out/`. Never commit either.
