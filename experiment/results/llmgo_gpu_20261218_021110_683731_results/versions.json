@@ -1,0 +1,9 @@
+{
+  "torch": "2.13.0",
+  "modelscope": "1.40.1",
+  "safetensors": "0.8.0",
+  "transformers": "5.16.1",
+  "mode": "gpu",
+  "model": "local",
+  "script_sha256": "b7810883693e6df1b5524c39231874abac2a3e2fceb7ed08ea736a3671b7590b"
+}

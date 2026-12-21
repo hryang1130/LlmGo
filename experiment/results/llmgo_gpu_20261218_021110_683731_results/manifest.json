@@ -1,0 +1,21 @@
+{
+  "device": "NVIDIA A10",
+  "cuda": "13.0",
+  "torch": "2.13.0+cu130",
+  "python": "3.12.13",
+  "dtype": "torch.bfloat16",
+  "total_pages": 64,
+  "page_size": 256,
+  "batch": 4,
+  "input_lengths": [
+    128,
+    128,
+    128,
+    128
+  ],
+  "long_length": 2048,
+  "steps": 32,
+  "inject_after": 4,
+  "rounds": 3,
+  "policy": "engine only, greedy, fixed steps, no EOS"
+}

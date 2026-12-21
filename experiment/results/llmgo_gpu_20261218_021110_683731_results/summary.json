@@ -1,0 +1,22 @@
+{
+  "0": {
+    "max_gap_ms": 49.535,
+    "short_decode_tok_s": 98.955,
+    "peak_mib": 3004.407
+  },
+  "2048": {
+    "max_gap_ms": 124.509,
+    "long_first_ms": 85.004,
+    "short_decode_tok_s": 93.948,
+    "peak_mib": 3569.493
+  },
+  "512": {
+    "max_gap_ms": 134.621,
+    "long_first_ms": 388.788,
+    "short_decode_tok_s": 82.707,
+    "peak_mib": 3185.125
+  },
+  "same_short_tokens": true,
+  "same_long_token": true,
+  "free_pages": 64
+}
