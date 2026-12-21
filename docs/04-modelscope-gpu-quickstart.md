@@ -1,6 +1,6 @@
 # LlmGo 单卡干扰实验 · 魔搭 GPU 运行指南
 
-**克隆仓库，在仓库根目录执行 `python run.py`。** 根目录的 `run.py` 定义 `main()` 负责编排，实验逻辑在 `engine/bench_interference.py`，后者引用 engine 内的其他模块（config / cache / core 等）。
+**克隆仓库，在仓库根目录执行 `python run.py`。** 根目录的 `run.py` 定义 `main()` 负责编排，实验逻辑在 `experiment/M4/bench_interference.py`，后者引用 `engine/` 内的核心模块（config / cache / core 等）。
 
 ```bash
 git clone <repo-url>
@@ -32,7 +32,7 @@ python run.py
 - `check.json` 检查有限值、相对 L2 和 9 个位置的 Top-1 一致性。`summary.json` 中 `same_short_tokens` 和 `same_long_token` 应为 true，`free_pages` 应为 64。
 - `summary.csv` 可直接查看最大 Decode 步间隔、长请求首 token 时间、短请求吞吐和 PyTorch 峰值已分配显存。终端显示的相对变化按 `分块值 / 整段值 - 1` 计算，负数表示用时下降。
 - `runs.jsonl` 默认应有 9 行，记录每轮的逐步间隔、Prefill 耗时和生成 ID。`inputs.json`、`manifest.json`、`versions.json` 记录输入、设备、精度、软件版本与脚本摘要。
-- [这项实验](../engine/bench_interference.py)使用固定输入和固定生成步数，绕过分词耗时、HTTP 与排队。最大步间隔不能当作线上 ITL P99，正式服务压测见 [LlmGo 开发文档第 7 节](01-llmgo-serving.md#bench)。
+- [这项实验](../experiment/M4/bench_interference.py)使用固定输入和固定生成步数，绕过分词耗时、HTTP 与排队。最大步间隔不能当作线上 ITL P99，正式服务压测见 [LlmGo 开发文档第 7 节](01-llmgo-serving.md#bench)。
 
 ## 3. 可选参数与排错
 
@@ -46,4 +46,4 @@ python run.py
 | `REVIEW_REQUIRED` | 数值或页回收需复核。下载 ZIP，先看 `check.json` 与 `summary.json` |
 | `LLMGO_FAILED` | 下载诊断 ZIP，查看 `error.txt`。若脚本在导入阶段失败而没有生成 ZIP，保留终端异常末尾。暂时不排查时先停机 |
 
-编排入口在根目录 `run.py`，实验逻辑维护在 `engine/bench_interference.py` 与它引用的 engine 模块中。
+编排入口在根目录 `run.py`，实验逻辑维护在 `experiment/M4/bench_interference.py` 与它引用的 `engine/` 核心模块中。

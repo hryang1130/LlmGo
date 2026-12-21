@@ -4,7 +4,7 @@
 2. ours 缓存 decode vs 全量重算   -> 缓存路径是否与重算一致
 3. 缓存里的 K/V vs 重新算出的 K/V -> 写入/读取顺序是否正确
 
-用法: MODEL=models/Qwen3-0.6B python -m engine.diag_cache
+用法: MODEL=models/Qwen3-0.6B python -m experiment.M0.diag_cache
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import os
 
 import torch
 
-from .cache import BlockManager, KVCache, SequenceKV
-from .models.qwen3 import Qwen3ForCausalLM
+from engine.cache import BlockManager, KVCache, SequenceKV
+from engine.models.qwen3 import Qwen3ForCausalLM
 
 DEV = torch.device("cpu")
 

@@ -16,7 +16,7 @@
 | [Scheduler](../engine/scheduler.py) 与 [Request](../engine/batch.py) | 每轮接纳整段 Prefill，或批量推进 Decode，支持基础准入与取消 | 记录分块游标、预留页和执行计划，把所有状态变更收回调度线程 |
 | [ModelCore](../engine/core.py) 与 [Qwen3Attention](../engine/models/qwen3.py) | HF 权重、独立 Q/K/V 投影、单序列整段 Prefill、批量 Decode | 增加带历史前缀的 Prefill，抽出逐层 Decode 后端 |
 | [KVCache](../engine/cache.py) | 页分配、引用计数、slot 写入、按页 gather | 区分活跃、可淘汰、空闲页，支持完整前缀页共享 |
-| [压测器](../engine/bench.py) | 固定并发闭环请求、SSE、JSONL 汇总 | 新增开环回放，校正计时和 token 计数 |
+| [压测器](../experiment/M1/bench.py) | 固定并发闭环请求、SSE、JSONL 汇总 | 新增开环回放，校正计时和 token 计数 |
 
 当前 M1 的 [CPU 测试](../engine/tests/) 已在本工作区通过 19 项，覆盖小模型批量前向、页表、调度与取消。运行环境为 Python 3.12、PyTorch 2.8.0 CPU。本文后续里程碑均为待开发项，未给出 GPU 性能结论。
 
@@ -42,7 +42,7 @@ curl -fsS http://127.0.0.1:8081/healthz
 curl -N -sS http://127.0.0.1:8081/v1/completions \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"Explain a KV cache in one sentence.","temperature":0,"max_tokens":32,"stream":true}'
-python -m engine.bench --host 127.0.0.1 --port 8081 --num-requests 16 \
+python -m experiment.M1.bench --host 127.0.0.1 --port 8081 --num-requests 16 \
   --concurrency 4 --prompt-lens 64,256,768 --max-tokens 32
 curl -fsS http://127.0.0.1:8081/metrics
 ```

@@ -15,7 +15,7 @@ python -m pip install modelscope transformers safetensors
 python run.py   # downloads Qwen3-0.6B and runs the benchmark
 ```
 
-`run.py` defines `main()` and orchestrates the run; the experiment logic lives in `engine/bench_interference.py`. The benchmark downloads Qwen3-0.6B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
+`run.py` defines `main()` and orchestrates the run; the experiment logic lives in `experiment/M4/bench_interference.py`. Phase-specific scripts are grouped under `experiment/M0` through `experiment/M4`, while core engine code stays under `engine/`. The benchmark downloads Qwen3-0.6B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
 
 For a local offline check without weights, run `python run.py --smoke-test` (needs only PyTorch and safetensors). CPU regression tests run with `python -m pytest engine/tests -q`.
 

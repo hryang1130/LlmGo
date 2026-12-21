@@ -4,20 +4,20 @@
 logits：最大绝对误差、top-1 一致率、首个分歧位置。结果写 JSON。
 
 用法：
-    python -m engine.align_hf --model models/Qwen3-0.6B --tokens 32
+    python -m experiment.M0.align_hf --model models/Qwen3-0.6B --tokens 32
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
+from pathlib import Path
 
 import torch
 
-from .config import EngineConfig
-from .llm import LLM, SamplingParams
+from engine.config import EngineConfig
+from engine.llm import LLM, SamplingParams
 
 PROMPTS = [
     "The capital of France is",
@@ -97,11 +97,12 @@ def main() -> None:
               f"worst_err={report['prompts'][-1]['worst_max_abs_err']:.6f} "
               f"first_diff={first_diff}")
 
-    out_path = args.out or os.path.join(
-        os.path.dirname(__file__), "..", "out", "experiments",
-        f"align-hf-{time.strftime('%Y%m%d-%H%M%S')}.json")
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
+    out_path = Path(args.out) if args.out else (
+        Path(__file__).resolve().parents[2] / "out" / "experiments"
+        / f"align-hf-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
     print(f"报告已写入 {out_path}")
 

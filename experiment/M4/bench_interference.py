@@ -10,9 +10,9 @@ from pathlib import Path
 
 import torch
 
-from .config import EngineConfig
-from .core import ModelCore
-from .models import Qwen3ForCausalLM
+from engine.config import EngineConfig
+from engine.core import ModelCore
+from engine.models import Qwen3ForCausalLM
 
 
 def probe(core, ids, chunk):

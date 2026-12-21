@@ -2,6 +2,9 @@
 
 替换一期 llama-server 的自研推理后端。设计文档：[`../docs/archive/03-single-gpu-fused-pd-engine.md`](../docs/archive/03-single-gpu-fused-pd-engine.md)。
 
+本目录只保留核心引擎；按里程碑拆分的验收、诊断、压测与实验脚本统一放在
+[`../experiment/`](../experiment/README.md)。
+
 ## 当前进度：M1 完成（连续批 + HTTP 执行器 + 压测）
 
 | 模块 | 文件 | 状态 |
@@ -12,11 +15,12 @@
 | 请求状态机 | `batch.py` | ✅ WAITING→RUNNING→FINISHED/ABORTED，事件队列 + 每请求 TTFT/ITL |
 | 连续批调度 | `scheduler.py` | ✅ 迭代级调度、容量感知准入、取消回收、页账、指标汇总 |
 | OpenAI 兼容执行器 | `server.py` | ✅ `/v1/chat/completions`（SSE）、`/v1/completions`、`/healthz`、`/metrics`，仅标准库 |
-| 负载发生器 | `bench.py` | ✅ 闭环并发、TTFT/ITL/goodput 统计、JSONL + summary |
+| 负载发生器 | `../experiment/M1/bench.py` | ✅ 闭环并发、TTFT/ITL/goodput 统计、JSONL + summary |
 | 网关切换 | `server/main.go` | ✅ `ENGINE_URL` 指向上游（兼容旧 `LLAMA_SERVER_URL`），/health 探测复用 |
-| 单请求入口（兼容） | `llm.py` | ✅ 仍供 `align_hf.py` 与诊断脚本使用 |
+| 单请求入口（兼容） | `llm.py` | ✅ 仍供 `../experiment/M0/align_hf.py` 与诊断脚本使用 |
 | 单元测试 | `tests/` | ✅ 9（M0）+ 7（调度器）+ 3（批量 decode 等价，纯 CPU 小模型） |
-| 批量 decode 等价性 | `check_batch.py` | ✅ 4 条不同长度（含跨页）批量 vs 逐条，argmax 全一致 |
+| 批量 decode 等价性 | `../experiment/M1/check_batch.py` | ✅ 4 条不同长度（含跨页）批量 vs 逐条，argmax 全一致 |
+| M4 单卡干扰实验 | `../experiment/M4/bench_interference.py` | ✅ 整段/分块长输入对照，由根目录 `run.py` 调用 |
 
 M0 修复记录：物理槽分配曾在每层 attention 内执行，28 层使 `num_tokens`
 按 28 倍增长，decode 从缓存 gather 出错乱序列（prefill 用局部 K/V 不受影响，
@@ -44,21 +48,21 @@ python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16
 ENGINE_URL=http://127.0.0.1:8081 go run ./server
 
 # 压测
-python -m engine.bench --num-requests 32 --concurrency 8 --prompt-lens 64,256,768 --max-tokens 64
+python -m experiment.M1.bench --num-requests 32 --concurrency 8 --prompt-lens 64,256,768 --max-tokens 64
 ```
 
 一键环境 + 全量验收（HKU CS GPU Farm，Slurm）：
 
 ```bash
-bash engine/scripts/bootstrap_gpu.sh                  # M0 环境与对齐
+bash experiment/M0/bootstrap_gpu.sh                   # M0 环境与对齐
 GPU_FARM_PASS=... "D:/Aconda/anaconda3/python.exe" tools/remote.py -s tools/farm_m1.sh
 ```
 
-M1 验收标准：`pytest engine/tests` 全绿；`check_batch` 批量/逐条 argmax 全一致且页账归零；
+M1 验收标准：`pytest engine/tests` 全绿；`python -m experiment.M1.check_batch` 批量/逐条 argmax 全一致且页账归零；
 `bench` 并发 8 相对并发 1 出现吞吐提升且在 SLO 内；取消后 `metrics.kv.free_pages` 回到总量。
 
 ## 路线图
 
-- **M2** decode 预处理融合 Triton kernel（`--decode-preprocess original|fused`）+ paged attention 内核
-- **M3** 单进程内 PD 分离调度（token 预算 + chunked prefill 混跑）+ 容量感知准入细化
-- **M4** vLLM / llama.cpp 双基线对照与投递材料
+- **M2** decode 预处理融合 Triton kernel（`--decode-preprocess original|fused`）+ paged attention 内核，脚本放入 `experiment/M2/`
+- **M3** 单进程内 PD 分离调度（token 预算 + chunked prefill 混跑）+ 容量感知准入细化，脚本放入 `experiment/M3/`
+- **M4** vLLM / llama.cpp 双基线对照与投递材料，脚本放入 `experiment/M4/`

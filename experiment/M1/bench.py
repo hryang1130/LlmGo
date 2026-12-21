@@ -3,7 +3,7 @@
 闭环模式（固定并发 N 个 worker 循环取任务），与 M4 的 A/B/C/D 对照共用同一脚本。
 
 用法：
-  python -m engine.bench --num-requests 32 --concurrency 8 --prompt-lens 64,256,768 \
+  python -m experiment.M1.bench --num-requests 32 --concurrency 8 --prompt-lens 64,256,768 \
       --max-tokens 128 --out out/experiments
 
 输出：每个请求一条 JSONL + 一份 summary JSON（含 percentiles 与 SLO goodput）。

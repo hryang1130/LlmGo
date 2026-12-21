@@ -2,7 +2,7 @@
 """LlmGo 单卡长输入干扰实验 · 唯一交付入口。
 
 直接 `python run.py` 运行，默认从魔搭加载 Qwen3-0.6B。
-实验逻辑在 engine/bench_interference.py，本文件只负责编排。
+实验逻辑在 experiment/M4/bench_interference.py，本文件只负责编排。
 """
 import argparse
 from datetime import datetime
@@ -13,7 +13,7 @@ import shutil
 import traceback
 from pathlib import Path
 
-from engine.bench_interference import run_gpu, smoke_test, report
+from experiment.M4.bench_interference import run_gpu, smoke_test, report
 
 
 def main() -> None:

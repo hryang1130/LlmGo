@@ -44,7 +44,7 @@
 1. 记录驱动、GPU、PyTorch、Triton、flash-attn 版本与权重 revision。加载 Qwen3-0.6B，单请求 eager 前向，与 HF `transformers` 在相同 prompt、贪心解码下逐层对齐 logits：保存首 token、后续 32 个 token、逐步 logit 最大误差与首个分歧位置。
 2. 实现分页 KV（默认 256-token 页）与 block manager：分配、引用计数、释放、碎片统计。覆盖 slot 跨页（255/256/257）、两个物理页交换、取消后页回收的单元测试。
 3. 朴素连续批：每轮把运行集所有请求各推进一步，新请求到达即做完整 prefill 后加入。**M1 不做 CUDA Graph**：这一阶段的 decode 每步按页表从池里 gather、形状随 batch 与序列长度变化，graph 收益有限；等 M2 把 gather 换成 paged attention 内核后，再在固定 batch 桶上捕获（列为 M2 可选项）。prefill 与 decode 不在同一步混跑，这条"朴素"边界由 M3 的 token 预算 + chunked prefill 打破——消融时 C 组相对 B 组的增益才可归因。
-4. 执行器在 `8081` 提供非流式 JSON 与 SSE（对齐 llama-server 契约），逐请求唯一 ID，断连触发取消；Go 网关上游从 llama-server 切到执行器（环境变量 `ENGINE_URL`，兼容旧 `LLAMA_SERVER_URL`），保留原有 OpenAI 兼容入口与工作流界面。**M1 完成标准：经 Go 网关流式可用，取消、重复完成事件、超时的回归用例通过，页账目可核对。** 落地文件：`engine/scheduler.py`（迭代级调度/准入/取消/指标）、`engine/server.py`（标准库 HTTP+SSE）、`engine/bench.py`（闭环压测）、`engine/batch.py`（请求状态机）、`engine/core.py`（内核窄接口，便于 FakeCore 单测）。
+4. 执行器在 `8081` 提供非流式 JSON 与 SSE（对齐 llama-server 契约），逐请求唯一 ID，断连触发取消；Go 网关上游从 llama-server 切到执行器（环境变量 `ENGINE_URL`，兼容旧 `LLAMA_SERVER_URL`），保留原有 OpenAI 兼容入口与工作流界面。**M1 完成标准：经 Go 网关流式可用，取消、重复完成事件、超时的回归用例通过，页账目可核对。** 落地文件：`engine/scheduler.py`（迭代级调度/准入/取消/指标）、`engine/server.py`（标准库 HTTP+SSE）、`experiment/M1/bench.py`（闭环压测）、`engine/batch.py`（请求状态机）、`engine/core.py`（内核窄接口，便于 FakeCore 单测）。
 
 ## 3. 阶段二：Decode 预处理融合 kernel（M2）
 

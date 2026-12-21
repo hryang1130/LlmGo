@@ -1,6 +1,6 @@
 """逐层定位与 HF 的数值分歧：embed、每层输出、final norm、logits，以及 decode 首步逐层。
 
-用法: python -m engine.debug_layers --model models/Qwen3-0.6B
+用法: python -m experiment.M0.debug_layers --model models/Qwen3-0.6B
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ import os
 
 import torch
 
-from .cache import BlockManager, KVCache, SequenceKV
-from .models.qwen3 import KVBatch, Qwen3ForCausalLM
+from engine.cache import BlockManager, KVCache, SequenceKV
+from engine.models.qwen3 import KVBatch, Qwen3ForCausalLM
 
 
 def _new_state(cfg: dict):

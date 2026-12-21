@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # LlmGo engine M0 一键环境脚本（AutoDL 4090 / Ubuntu 22.04）
-# 用法: bash engine/scripts/bootstrap_gpu.sh
+# 用法: bash experiment/M0/bootstrap_gpu.sh
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 PY=python3.12
 if ! command -v $PY >/dev/null 2>&1; then PY=python3; fi
@@ -28,5 +28,5 @@ hf download Qwen/Qwen3-0.6B --local-dir models/Qwen3-0.6B
 
 # M0 验收
 python -m pytest engine/tests -q
-python -m engine.align_hf --model models/Qwen3-0.6B --tokens 32
+python -m experiment.M0.align_hf --model models/Qwen3-0.6B --tokens 32
 echo "M0 完成：对齐报告在 out/experiments/"

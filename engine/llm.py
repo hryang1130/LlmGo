@@ -1,7 +1,7 @@
 """单请求入口（M0 的验收路径，M1 起仅为兼容保留）。
 
 真正的服务链路走 `scheduler.py` + `server.py`；这里保持简单的同步生成，
-供 align_hf.py 做 HF logits 对齐、以及内核诊断脚本复用。
+供 experiment/M0/align_hf.py 做 HF logits 对齐、以及内核诊断脚本复用。
 
 两种模式：
   贪心（temperature=0）：与 HF greedy 逐步可比，对齐用；

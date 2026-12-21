@@ -10,7 +10,7 @@
 递增 bug 就是这类错误。
 
 用法:
-  python -m engine.check_batch --model models/Qwen3-0.6B --steps 8
+  python -m experiment.M1.check_batch --model models/Qwen3-0.6B --steps 8
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ import time
 
 import torch
 
-from .config import EngineConfig
-from .core import ModelCore
+from engine.config import EngineConfig
+from engine.core import ModelCore
 
 PROMPTS = [
     "The capital of France is",
