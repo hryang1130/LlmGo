@@ -25,6 +25,7 @@ class RequestState(str, Enum):
     WAITING = "waiting"
     PREFILLING = "prefilling"
     RUNNING = "running"
+    RECOMPUTING = "recomputing"
     FINISHED = "finished"
     ABORTED = "aborted"
 
@@ -39,6 +40,8 @@ class RequestMetrics:
     finish_reason: str = ""
     output_tokens: int = 0
     prefix_tokens: int = 0  # 命中前缀缓存复用的输入 token 数
+    preemptions: int = 0
+    recompute_tokens: int = 0
 
     @property
     def ttft(self) -> float:
@@ -64,6 +67,8 @@ class RequestMetrics:
             "e2e": self.latency,
             "output_tokens": self.output_tokens,
             "prefix_tokens": self.prefix_tokens,
+            "preemptions": self.preemptions,
+            "recompute_tokens": self.recompute_tokens,
             "finish_reason": self.finish_reason,
         }
 
@@ -79,6 +84,11 @@ class Request:
     state: RequestState = RequestState.WAITING
     seq: SequenceKV | None = None
     prefill_cursor: int = 0  # 已写入 KV 的输入 token 数（分块 prefill 用）
+    replaying: bool = False  # 抢占后重放 KV，不重复输出旧 token
+    attempt_id: int = 0  # 抢占/重算时递增，事件按 (req_id, attempt_id) 归属
+    replay_tokens: list[int] = field(default_factory=list)
+    replay_cursor: int = 0
+    done_emitted: bool = False
     out_ids: list[int] = field(default_factory=list)
     next_token: int | None = None
     events: queue.Queue = field(default_factory=queue.Queue)
@@ -89,15 +99,27 @@ class Request:
         self.out_ids.append(token_id)
         self.metrics.token_times.append(now)
         self.metrics.output_tokens = len(self.out_ids)
-        self.events.put({"type": "token", "id": token_id})
+        self.events.put({
+            "type": "token", "id": token_id,
+            "req_id": self.req_id, "attempt_id": self.attempt_id,
+        })
 
-    def emit_done(self, reason: str) -> None:
+    def emit_done(self, reason: str, attempt_id: int | None = None) -> bool:
+        """终态事件只允许结算一次；迟到 attempt / 重复 done 丢弃并返回 False。"""
+        if attempt_id is not None and attempt_id != self.attempt_id:
+            return False
+        if self.done_emitted:
+            return False
+        self.done_emitted = True
         self.events.put({
             "type": "done",
+            "req_id": self.req_id,
+            "attempt_id": self.attempt_id,
             "finish_reason": reason,
             "metrics": self.metrics.summary(),
             "out_tokens": self.metrics.output_tokens,
         })
+        return True
 
     @property
     def num_prompt_tokens(self) -> int:

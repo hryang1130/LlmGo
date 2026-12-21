@@ -51,6 +51,8 @@ class StepStats:
     prefill_tokens: int = 0
     prefill_chunks: int = 0
     decode_tokens: int = 0
+    recompute_tokens: int = 0
+    preemptions: int = 0
 
     @property
     def total(self) -> int:
@@ -85,9 +87,15 @@ class Scheduler:
         itl_min_samples: int = 32,
         starvation_ms: float = 2000.0,
         starvation_tokens: int = 128,
+        queue_policy: str = "fifo",
+        max_preemptions: int = 3,
     ) -> None:
         if schedule not in ("naive", "fixed", "adaptive"):
             raise ValueError(f"未知调度策略: {schedule}")
+        if queue_policy not in ("fifo", "shortest"):
+            raise ValueError(f"未知队列策略: {queue_policy}")
+        if max_preemptions < 0:
+            raise ValueError("max_preemptions 需 >= 0")
         if step_cap <= 0 or chunk_cap <= 0:
             raise ValueError("step_cap 和 chunk_cap 必须为正")
         if schedule != "naive":
@@ -121,10 +129,13 @@ class Scheduler:
         self.itl_min_samples = itl_min_samples
         self.starvation_s = starvation_ms / 1000.0
         self.starvation_tokens = starvation_tokens
+        self.queue_policy = queue_policy
+        self.max_preemptions = max_preemptions
 
         self.waiting: deque[Request] = deque()
         self.prefilling: list[Request] = []
         self.running: list[Request] = []
+        self.recomputing: list[Request] = []
         self.by_id: dict[str, Request] = {}
         self.history: deque[RequestMetrics] = deque(maxlen=history_size)
         self._cancelled: set[str] = set()
@@ -139,6 +150,9 @@ class Scheduler:
         self.kv_exhausted_events = 0
         self.num_prefill_chunks = 0
         self.num_prefill_tokens = 0
+        self.num_preemptions = 0
+        self.recompute_tokens = 0
+        self.duplicate_done_events = 0
         self.budget_updates = 0
         self._window_start = self.started_at
         self._window_itl: list[float] = []
@@ -176,7 +190,8 @@ class Scheduler:
             except ValueError:
                 pass
             self._abort(req, "cancelled")
-        elif req.state in (RequestState.PREFILLING, RequestState.RUNNING):
+        elif req.state in (RequestState.PREFILLING, RequestState.RUNNING,
+                           RequestState.RECOMPUTING):
             self._cancelled.add(req_id)
         return True
 
@@ -252,6 +267,8 @@ class Scheduler:
     def _step_budgeted(self) -> StepStats:
         now = self.clock()
         finished_before = self.num_finished + self.num_aborted
+        preemptions_before = self.num_preemptions
+        recompute_before = self.recompute_tokens
         self._reap_cancelled()
         self._update_adaptive_budget(now)
 
@@ -271,15 +288,28 @@ class Scheduler:
         else:
             p_budget = min(self.prefill_budget, max(0, self.step_cap - decode_n))
 
-        # 3) 分摊 chunked prefill
-        if p_budget > 0 and (self.prefilling or self.waiting):
+        # 3) 分摊 chunked prefill（含抢占后的 KV 重放）
+        if p_budget > 0 and (self.prefilling or self.waiting or self.recomputing):
             self._prefill_budgeted(now, p_budget, stats)
             if stats.prefill:
                 self.steps_prefill += 1
 
+        self._update_adaptive_budget(self.clock())
         stats.finished = self.num_finished + self.num_aborted - finished_before
+        stats.preemptions = self.num_preemptions - preemptions_before
+        stats.recompute_tokens = self.recompute_tokens - recompute_before
         stats.free_pages = self.core.num_free_pages
         return stats
+
+    def _ordered_waiting(self) -> list[Request]:
+        items = list(self.waiting)
+        if self.queue_policy == "fifo":
+            return items
+        return sorted(
+            items,
+            key=lambda r: (len(r.prompt_ids) - r.prefill_cursor,
+                           r.metrics.arrived_at, r.req_id),
+        )
 
     def _prefill_budgeted(self, now: float, budget: int, stats: StepStats) -> None:
         served: set[str] = set()
@@ -295,7 +325,30 @@ class Scheduler:
                     budget -= self._run_prefill_chunk(starved, take, stats)
                     served.add(starved.req_id)
 
-        # 进行中的 PREFILLING 先按 FIFO 继续
+        # 抢占后的重放优先于普通 prefill，尽快恢复 RUNNING；页不够时先让位给
+        # 正在 Decode/结束的请求，等可用页恢复后再重放（避免把重放写爆页池）。
+        for req in list(self.recomputing):
+            if budget <= 0:
+                break
+            if req.state is not RequestState.RECOMPUTING:
+                continue
+            remaining = len(req.replay_tokens) - req.replay_cursor
+            if remaining <= 0:
+                self._complete_replay(req)
+                continue
+            take = min(remaining, budget, self.chunk_cap)
+            seq = req.seq
+            assert seq is not None
+            own_reserved = self.reserved.get(req.req_id, 0)
+            other_reserved = self._reserved_total() - own_reserved
+            available = self._available_pages() - other_reserved
+            needed_new = (self.core.pages_needed(req.replay_cursor + take)
+                          - len(seq.block_table))
+            if needed_new > available:
+                continue
+            budget -= self._run_replay_chunk(req, take, stats)
+
+        # 进行中的 PREFILLING 继续
         for req in list(self.prefilling):
             if budget <= 0:
                 break
@@ -311,7 +364,7 @@ class Scheduler:
         # 再用剩余预算从 WAITING 准入新请求（跳过暂时放不下的，继续看后面）
         if budget <= 0:
             return
-        for req in list(self.waiting):
+        for req in self._ordered_waiting():
             if budget <= 0:
                 break
             if req.num_prompt_tokens + req.max_tokens > self.max_model_len:
@@ -324,6 +377,42 @@ class Scheduler:
             remaining = len(req.prompt_ids) - req.prefill_cursor
             take = min(remaining, budget, self.chunk_cap)
             budget -= self._run_prefill_chunk(req, take, stats)
+
+    def _run_replay_chunk(self, req: Request, take: int, stats: StepStats) -> int:
+        seq = req.seq
+        assert seq is not None
+        start = req.replay_cursor
+        ids = req.replay_tokens[start:start + take]
+        is_last = start + take >= len(req.replay_tokens)
+        before_pages = len(seq.block_table)
+        try:
+            self.core.prefill_chunk(seq, ids, is_last=is_last)
+        except KVPoolExhausted:
+            self._finish(req, "kv_exhausted", aborted=True)
+            return take
+        allocated = len(seq.block_table) - before_pages
+        if allocated:
+            self._consume_reserved(req, allocated)
+        req.replay_cursor = start + take
+        req.metrics.recompute_tokens += take
+        self.recompute_tokens += take
+        self.num_prefill_chunks += 1
+        self.num_prefill_tokens += take
+        stats.prefill += 1
+        stats.prefill_chunks += 1
+        stats.prefill_tokens += take
+        if is_last:
+            self._complete_replay(req)
+        return take
+
+    def _complete_replay(self, req: Request) -> None:
+        if req in self.recomputing:
+            self.recomputing.remove(req)
+        self._release_reservation(req)
+        req.replaying = False
+        req.state = RequestState.RUNNING
+        req.prefill_cursor = len(req.prompt_ids)
+        self.running.append(req)
 
     def _run_prefill_chunk(self, req: Request, take: int, stats: StepStats) -> int:
         seq = req.seq
@@ -382,7 +471,8 @@ class Scheduler:
         return None
 
     def _admittable(self, req: Request) -> bool:
-        if len(self.prefilling) + len(self.running) >= self.max_batch_size:
+        if (len(self.prefilling) + len(self.running) + len(self.recomputing)
+                >= self.max_batch_size):
             return False
         need = self.core.pages_needed(req.num_prompt_tokens)
         available = (
@@ -441,9 +531,10 @@ class Scheduler:
                     self._recovery_windows = 0
             else:
                 self._recovery_windows = 0
-        # 样本不足：不累积恢复窗口
+            self._window_itl.clear()
+        # 样本不足：不累积恢复窗口，但保留已采集的 ITL 样本，等凑够 min_samples
+        # 再触发评估（避免慢请求速率下窗口边界恰好在样本不足时清空历史）。
         self._window_start = now
-        self._window_itl.clear()
 
     # ---------------- 内部公共逻辑 ----------------
     def _available_pages(self) -> int:
@@ -457,7 +548,67 @@ class Scheduler:
         matched = int(fn(seq, req.prompt_ids, domain=req.domain))
         req.metrics.prefix_tokens = matched
         return matched
+    def _preempt(self, req: Request) -> int:
+        """抢占一个 RUNNING 请求：释放私有页，保留 prompt/输出等待重放。"""
+        seq = req.seq
+        assert seq is not None
+        pages = len(seq.block_table)
+        if req.metrics.preemptions >= self.max_preemptions:
+            self._finish(req, "preempt_limit", aborted=True)
+            return pages
+        req.metrics.preemptions += 1
+        self.num_preemptions += 1
+        seq.release()
+        req.seq = None
+        if req in self.running:
+            self.running.remove(req)
+        req.state = RequestState.RECOMPUTING
+        req.replaying = True
+        req.attempt_id += 1
+        req.replay_tokens = list(req.prompt_ids) + list(req.out_ids[:-1])
+        req.replay_cursor = 0
+        needed = self.core.pages_needed(len(req.replay_tokens))
+        if needed > 0:
+            self.reserved[req.req_id] = needed
+        req.seq = self.core.new_seq()
+        req.seq.domain = req.domain
+        self.recomputing.append(req)
+        return pages
+
+    def _preempt_for_decode(self, reserved_pages: int) -> None:
+        """Decode 前若可用页不足以覆盖本轮跨页增长，抢占低成本 RUNNING 请求。"""
+        if self.schedule == "naive" or not self.running:
+            return
+        guard = 0
+        while self.running and guard < len(self.running) + self.max_preemptions + 4:
+            guard += 1
+            growth_reqs = []
+            for r in self.running:
+                s = r.seq
+                if s is not None and self.core.pages_needed(s.num_tokens + 1) > len(s.block_table):
+                    growth_reqs.append(r)
+            free = max(0, self._available_pages() - reserved_pages)
+            if len(growth_reqs) <= free:
+                return
+            victims = [
+                r for r in self.running
+                if r.seq is not None and len(r.seq.block_table) > 0
+            ]
+            if not victims:
+                return
+            victim = min(
+                victims,
+                key=lambda r: (
+                    r.metrics.preemptions,
+                    len(r.out_ids), r.seq.num_tokens if r.seq is not None else 0, r.req_id,
+                ),
+            )
+            self._preempt(victim)
+
     def _decode(self, now: float, reserved_pages: int = 0) -> int:
+        if not self.running:
+            return 0
+        self._preempt_for_decode(reserved_pages)
         if not self.running:
             return 0
         reqs: list[Request] = []
@@ -514,18 +665,21 @@ class Scheduler:
         return int(torch.multinomial(probs, 1))
 
     def _finish(self, req: Request, reason: str, aborted: bool = False) -> None:
+        if req.state in (RequestState.FINISHED, RequestState.ABORTED):
+            self.duplicate_done_events += 1
+            return
         req.state = RequestState.ABORTED if aborted else RequestState.FINISHED
         if req.seq is not None:
             req.seq.release()
             req.seq = None
         self._release_reservation(req)
+        req.replaying = False
         req.metrics.finished_at = self.clock()
         req.metrics.finish_reason = reason
         req.emit_done(reason)
-        if req in self.running:
-            self.running.remove(req)
-        if req in self.prefilling:
-            self.prefilling.remove(req)
+        for bucket in (self.running, self.prefilling, self.recomputing):
+            if req in bucket:
+                bucket.remove(req)
         if req in self.waiting:
             self.waiting.remove(req)
         self.history.append(req.metrics)
@@ -535,18 +689,21 @@ class Scheduler:
             self.num_finished += 1
 
     def _abort(self, req: Request, reason: str) -> None:
+        if req.state in (RequestState.FINISHED, RequestState.ABORTED):
+            self.duplicate_done_events += 1
+            return
         req.state = RequestState.ABORTED
         if req.seq is not None:
             req.seq.release()
             req.seq = None
         self._release_reservation(req)
+        req.replaying = False
         req.metrics.finished_at = self.clock()
         req.metrics.finish_reason = reason
         req.emit_done(reason)
-        if req in self.prefilling:
-            self.prefilling.remove(req)
-        if req in self.running:
-            self.running.remove(req)
+        for bucket in (self.prefilling, self.running, self.recomputing):
+            if req in bucket:
+                bucket.remove(req)
         if req in self.waiting:
             self.waiting.remove(req)
         self.history.append(req.metrics)
@@ -555,7 +712,8 @@ class Scheduler:
     def _reap_cancelled(self) -> None:
         if not self._cancelled:
             return
-        for req in [*self.running, *self.prefilling]:
+        targets = [*self.running, *self.prefilling, *self.recomputing]
+        for req in targets:
             if req.req_id in self._cancelled:
                 self._finish(req, "cancelled", aborted=True)
         self._cancelled.clear()
@@ -572,6 +730,7 @@ class Scheduler:
                 "waiting": len(self.waiting),
                 "prefilling": len(self.prefilling),
                 "running": len(self.running),
+                "recomputing": len(self.recomputing),
             },
             "kv": {
                 "free_pages": self.core.num_free_pages,
@@ -589,6 +748,7 @@ class Scheduler:
                 "prefill_budget": self.prefill_budget,
                 "step_cap": self.step_cap,
                 "chunk_cap": self.chunk_cap,
+                "queue_policy": self.queue_policy,
                 "updates": self.budget_updates,
             },
             "requests": {
@@ -596,6 +756,9 @@ class Scheduler:
                 "finished": self.num_finished,
                 "aborted": self.num_aborted,
                 "kv_exhausted": self.kv_exhausted_events,
+                "preemptions": self.num_preemptions,
+                "recompute_tokens": self.recompute_tokens,
+                "duplicate_done_events": self.duplicate_done_events,
             },
             "steps": {
                 "prefill": self.steps_prefill,

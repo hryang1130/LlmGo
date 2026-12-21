@@ -405,3 +405,95 @@ def test_naive_decode_stats_reports_tokens():
     sched.step()  # prefill
     st = sched.step()  # decode 1 token
     assert st.decode == 1 and st.decode_tokens == 1
+
+
+# ---------------- M3 抢占重算 / 事件幂等 / 队列策略 / 自适应窗口 ----------------
+
+def test_preemption_recomputes_without_duplicate_tokens():
+    core = FakeCore(num_pages=3, page_size=4, vocab=32)
+    sched = Scheduler(core, max_batch_size=2, schedule="fixed",
+                      step_cap=1024, chunk_cap=4, prefill_budget=128,
+                      max_preemptions=3)
+    a = sched.submit("a", prompt_ids=[1, 2, 3, 4], max_tokens=3)
+    b = sched.submit("b", prompt_ids=[1, 2, 3, 4], max_tokens=3)
+    steps = 0
+    while sched.waiting or sched.running or sched.prefilling or sched.recomputing:
+        sched.step()
+        steps += 1
+        if steps > 40:
+            raise AssertionError("抢占重算未收敛")
+    assert a.state is RequestState.FINISHED and b.state is RequestState.FINISHED
+    # FakeCore token 由 seq.num_tokens 派生：prefill 4 -> 4, decode 5, 6
+    assert a.out_ids == [4, 5, 6]
+    assert b.out_ids == [4, 5, 6]
+    assert a.metrics.preemptions >= 1
+    assert a.metrics.recompute_tokens >= len(a.prompt_ids)
+    assert sched.num_preemptions >= 1
+    assert a.attempt_id == a.metrics.preemptions
+    assert core.num_free_pages == core.num_total_pages
+    assert sched.reserved == {}
+    summary = sched.summary()
+    assert summary["requests"]["preemptions"] == sched.num_preemptions
+    assert summary["kv"]["free_pages"] == core.num_total_pages
+
+
+def test_preemption_limit_aborts_with_reason():
+    core = FakeCore(num_pages=3, page_size=4, vocab=32)
+    sched = Scheduler(core, max_batch_size=2, schedule="fixed",
+                      step_cap=1024, chunk_cap=4, prefill_budget=128,
+                      max_preemptions=0)
+    a = sched.submit("a", prompt_ids=[1, 2, 3, 4], max_tokens=4)
+    b = sched.submit("b", prompt_ids=[1, 2, 3, 4], max_tokens=4)
+    for _ in range(30):
+        sched.step()
+        if not (sched.waiting or sched.running or sched.prefilling or sched.recomputing):
+            break
+    aborted = [r for r in (a, b) if r.state is RequestState.ABORTED]
+    assert aborted and aborted[0].metrics.finish_reason == "preempt_limit"
+    assert core.num_free_pages == core.num_total_pages
+    assert sched.reserved == {}
+
+
+def test_event_done_is_settled_once_and_rejects_stale_attempt():
+    from engine.batch import Request
+
+    req = Request(req_id="r", prompt_ids=[1, 2], max_tokens=2)
+    assert req.emit_done("length") is True
+    assert req.emit_done("length") is False
+    assert req.emit_done("stop", attempt_id=req.attempt_id + 1) is False
+    ev = req.events.get_nowait()
+    assert ev["type"] == "done" and ev["attempt_id"] == 0 and ev["finish_reason"] == "length"
+    assert req.events.empty()
+
+
+@pytest.mark.parametrize("policy,first", [("fifo", "long"), ("shortest", "short")])
+def test_queue_policy_fifo_vs_shortest_remaining(policy, first):
+    core = FakeCore(num_pages=16, page_size=4)
+    sched = Scheduler(core, max_batch_size=1, schedule="fixed",
+                      step_cap=1024, chunk_cap=128, prefill_budget=128,
+                      queue_policy=policy)
+    long_req = sched.submit("long", prompt_ids=[1] * 12, max_tokens=5)
+    short_req = sched.submit("short", prompt_ids=[2] * 4, max_tokens=5)
+    sched.step()
+    admitted = long_req if first == "long" else short_req
+    waiting = short_req if first == "long" else long_req
+    assert admitted.state is RequestState.RUNNING
+    assert waiting.state is RequestState.WAITING
+
+
+def test_adaptive_budget_carries_insufficient_samples():
+    now = [100.0]
+    sched = Scheduler(FakeCore(num_pages=8, page_size=4), max_batch_size=4,
+                      schedule="adaptive", step_cap=2048, chunk_cap=512,
+                      prefill_budget=512, itl_target=0.05, itl_window=0.5,
+                      itl_min_samples=4, clock=lambda: now[0])
+    sched._window_itl[:] = [0.1, 0.1]
+    now[0] = 100.6
+    sched._update_adaptive_budget(now[0])
+    assert sched.prefill_budget == 512
+    assert len(sched._window_itl) == 2  # 样本不足时保留，等凑够
+    sched._window_itl.extend([0.1, 0.1])
+    now[0] += 0.6
+    sched._update_adaptive_budget(now[0])
+    assert sched.prefill_budget == 256
+    assert sched._window_itl == []
