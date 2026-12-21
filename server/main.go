@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -129,9 +130,16 @@ func healthz(cfg Config) gin.HandlerFunc {
 	}
 }
 
+var requestSeq atomic.Uint64
+
+func nextRequestID() string {
+	return fmt.Sprintf("gw-%d-%d", time.Now().UnixNano(), requestSeq.Add(1))
+}
+
 // chatCompletions 补全默认参数后转发给推理服务。
-// 支持 stream=true 的 SSE 流式透传。
-func chatCompletions(cfg Config) gin.HandlerFunc {
+// upstreamPath 指定实际转发的上游路径（/v1/chat/completions 或 /v1/completions）。
+// 支持 stream=true 的 SSE 流式透传，并贯通 X-Request-ID / X-Cache-Domain。
+func chatCompletions(cfg Config, upstreamPath string) gin.HandlerFunc {
 	client := &http.Client{Timeout: 10 * time.Minute}
 	return func(c *gin.Context) {
 		body, err := io.ReadAll(c.Request.Body)
@@ -155,6 +163,15 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 		}
 		stream, _ := req["stream"].(bool)
 
+		reqID := c.GetHeader("X-Request-ID")
+		if reqID == "" {
+			reqID = c.GetHeader("X-Request-Id")
+		}
+		if reqID == "" {
+			reqID = nextRequestID()
+		}
+		c.Header("X-Request-ID", reqID)
+
 		out, err := json.Marshal(req)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "序列化请求失败"})
@@ -162,13 +179,14 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 		}
 
 		upReq, err := http.NewRequestWithContext(c.Request.Context(),
-			http.MethodPost, cfg.UpstreamURL+"/v1/chat/completions",
+			http.MethodPost, cfg.UpstreamURL+upstreamPath,
 			bytes.NewReader(out))
 		if err != nil {
 			c.JSON(http.StatusBadGateway, gin.H{"error": "构造上游请求失败"})
 			return
 		}
 		upReq.Header.Set("Content-Type", "application/json")
+		upReq.Header.Set("X-Request-ID", reqID)
 		if domain := c.GetHeader("X-Cache-Domain"); domain != "" {
 			upReq.Header.Set("X-Cache-Domain", domain)
 		}
@@ -238,9 +256,7 @@ func transparentProxy(cfg Config) gin.HandlerFunc {
 	}
 }
 
-func main() {
-	cfg := loadConfig()
-	gin.SetMode(gin.ReleaseMode)
+func newRouter(cfg Config) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery(), loggerMiddleware(), corsMiddleware())
 
@@ -254,8 +270,15 @@ func main() {
 
 	r.GET("/healthz", healthz(cfg))
 	r.GET("/v1/models", genericProxy(cfg, "/v1/models"))
-	r.POST("/v1/chat/completions", chatCompletions(cfg))
-	r.POST("/v1/completions", chatCompletions(cfg))
+	r.POST("/v1/chat/completions", chatCompletions(cfg, "/v1/chat/completions"))
+	r.POST("/v1/completions", chatCompletions(cfg, "/v1/completions"))
+	return r
+}
+
+func main() {
+	cfg := loadConfig()
+	gin.SetMode(gin.ReleaseMode)
+	r := newRouter(cfg)
 
 	srv := &http.Server{
 		Addr:    ":" + cfg.Port,

@@ -110,8 +110,8 @@ class ExecutorServer:
         return tok(text, add_special_tokens=False)["input_ids"]
 
     def submit(self, prompt_ids: list[int], max_tokens: int, temperature: float,
-               domain: str = "default"):
-        req_id = "req-" + uuid.uuid4().hex[:12]
+               domain: str = "default", request_id: str | None = None):
+        req_id = request_id or ("req-" + uuid.uuid4().hex[:12])
         return self.sched.submit(req_id, prompt_ids, max_tokens=max_tokens,
                                  temperature=temperature, domain=domain)
 
@@ -242,7 +242,9 @@ class _Handler(BaseHTTPRequestHandler):
         temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.0)
         stream = bool(body.get("stream"))
         domain = self.headers.get("X-Cache-Domain", "default")
-        req = self.app.submit(prompt_ids, max_tokens, temperature, domain=domain)
+        request_id = self.headers.get("X-Request-ID") or self.headers.get("X-Request-Id")
+        req = self.app.submit(prompt_ids, max_tokens, temperature, domain=domain,
+                              request_id=request_id)
 
         if stream:
             self._stream_sse(req, prompt_ids, is_chat=path.startswith("/v1/chat"))
