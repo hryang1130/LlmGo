@@ -1,0 +1,8 @@
+{
+  "finite": true,
+  "max_abs": 0.375,
+  "relative_l2": 0.017607904970645905,
+  "top1_matches": 9,
+  "positions": 9,
+  "free_pages": 64
+}
