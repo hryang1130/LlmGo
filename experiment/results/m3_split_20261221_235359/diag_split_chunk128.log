@@ -1,0 +1,51 @@
+GPU NVIDIA A10  dtype=torch.bfloat16
+配置：length=2048 chunk=128 repeat=3 dtype=torch.bfloat16 pages=16 prefix_attention=split
+USDT:2026-12-21 23:55:08 22161:22161 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-12-21 23:55:09 22161:22161 SyncActivityProfilerHandler.cpp:59] profiler_stop
+
+== 端到端 prefill（中位数，ms）==
+  整段 2048: 81.314
+  分块 128 合计: 659.845
+    chunk 1: 30.278
+    chunk 2: 42.808
+    chunk 3: 41.880
+    chunk 4: 41.886
+    chunk 5: 44.494
+    chunk 6: 44.358
+    chunk 7: 43.843
+    chunk 8: 42.333
+    chunk 9: 45.413
+    chunk 10: 42.218
+    chunk 11: 42.291
+    chunk 12: 42.671
+    chunk 13: 42.429
+    chunk 14: 42.376
+    chunk 15: 42.390
+    chunk 16: 43.693
+  分块/整段 = 8.11x
+
+== norm + lm_head（2048 位置 vs 末位置）==
+  全部 2048 位置: 7.717 ms
+  仅末位置:       0.805 ms
+
+== 单层 kernel 微基准（T=512, past=1536, total=2048）==
+  gather（list 页表，单层）                  0.085 ms
+  gather（设备张量页表，单层）                   0.057 ms
+  构造 bool mask                        0.048 ms
+  bool-mask SDPA（GQA）                 2.369 ms
+  bool-mask SDPA（显式扩展 GQA）            0.383 ms
+  padding-Q causal SDPA               0.286 ms
+  当前块 causal SDPA                     0.062 ms
+  split 前缀+当前块（手写）                    1.827 ms
+
+== torch.profiler：分块 128 单次 prefill 的 top kernels ==
+  aten::mm                                                       56.002 ms
+  aten::copy_                                                    52.103 ms
+  aten::mul                                                      33.767 ms
+  aten::bmm                                                      25.549 ms
+  aten::cat                                                      21.350 ms
+  void at::native::unrolled_elementwise_kernel<at::native::d     19.041 ms
+  ampere_bf16_s16816gemm_bf16_128x64_ldg8_f2f_stages_64x4_tn     18.261 ms
+  void cutlass::Kernel2<cutlass_80_tensorop_bf16_s16816gemm_     17.559 ms
+  void at::native::elementwise_kernel<128, 4, at::native::gp     17.424 ms
+  void at::native::(anonymous namespace)::CatArrayBatchedCop     16.414 ms

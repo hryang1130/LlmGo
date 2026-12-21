@@ -1,0 +1,51 @@
+GPU NVIDIA A10  dtype=torch.bfloat16
+配置：length=2048 chunk=128 repeat=3 dtype=torch.bfloat16 pages=16 prefix_attention=padded
+USDT:2026-12-21 23:54:24 21780:21780 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-12-21 23:54:25 21780:21780 SyncActivityProfilerHandler.cpp:59] profiler_stop
+
+== 端到端 prefill（中位数，ms）==
+  整段 2048: 79.365
+  分块 128 合计: 522.851
+    chunk 1: 28.725
+    chunk 2: 31.358
+    chunk 3: 31.247
+    chunk 4: 31.077
+    chunk 5: 30.939
+    chunk 6: 31.332
+    chunk 7: 31.326
+    chunk 8: 30.879
+    chunk 9: 30.985
+    chunk 10: 31.193
+    chunk 11: 31.158
+    chunk 12: 31.339
+    chunk 13: 31.083
+    chunk 14: 31.275
+    chunk 15: 30.897
+    chunk 16: 31.811
+  分块/整段 = 6.59x
+
+== norm + lm_head（2048 位置 vs 末位置）==
+  全部 2048 位置: 7.802 ms
+  仅末位置:       0.782 ms
+
+== 单层 kernel 微基准（T=512, past=1536, total=2048）==
+  gather（list 页表，单层）                  0.083 ms
+  gather（设备张量页表，单层）                   0.057 ms
+  构造 bool mask                        0.045 ms
+  bool-mask SDPA（GQA）                 2.346 ms
+  bool-mask SDPA（显式扩展 GQA）            0.382 ms
+  padding-Q causal SDPA               0.291 ms
+  当前块 causal SDPA                     0.060 ms
+  split 前缀+当前块（手写）                    1.813 ms
+
+== torch.profiler：分块 128 单次 prefill 的 top kernels ==
+  aten::mm                                                       56.735 ms
+  aten::_flash_attention_forward                                 47.405 ms
+  void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_trai     44.947 ms
+  aten::mul                                                      18.538 ms
+  ampere_bf16_s16816gemm_bf16_128x64_ldg8_f2f_stages_64x4_tn     18.245 ms
+  void cutlass::Kernel2<cutlass_80_tensorop_bf16_s16816gemm_     18.217 ms
+  aten::index                                                    15.753 ms
+  void at::native::vectorized_gather_kernel<16, long>(char*,     14.045 ms
+  void at::native::elementwise_kernel<128, 4, at::native::gp     11.960 ms
+  aten::cat                                                      11.956 ms

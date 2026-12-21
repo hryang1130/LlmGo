@@ -1,0 +1,29 @@
+输出目录 /mnt/workspace/llmgo/m3_split_20261221_235359/llmgo_m3_gpu_20261221_235530_865040
+GPU NVIDIA A10 PyTorch 2.13.0+cu130
+{'device': 'NVIDIA A10', 'cuda': '13.0', 'torch': '2.13.0+cu130', 'python': '3.12.13', 'dtype': 'torch.bfloat16', 'total_pages': 64, 'page_size': 256, 'batch': 4, 'input_lengths': [128, 128, 128, 128], 'long_length': 2048, 'short_tokens': 32, 'inject_after': 4, 'rounds': 3, 'policies': {'naive': {'schedule': 'naive'}, 'fixed512': {'schedule': 'fixed', 'step_cap': 2048, 'chunk_cap': 512, 'prefill_budget': 512}, 'fixed128': {'schedule': 'fixed', 'step_cap': 2048, 'chunk_cap': 512, 'prefill_budget': 128}, 'adaptive512': {'schedule': 'adaptive', 'step_cap': 2048, 'chunk_cap': 512, 'prefill_budget': 512, 'itl_target': 0.05, 'itl_window': 0.5, 'itl_min_samples': 32}}, 'prefix_attention': 'split', 'policy': 'engine scheduler only, greedy, fixed token budget, no EOS'}
+开始预热，随后按轮换顺序执行 12 组测量
+run 1 naive max_gap_ms=119.11 long_first_ms=78.23 budget=512 updates=0
+run 1 fixed512 max_gap_ms=117.48 long_first_ms=390.88 budget=512 updates=0
+run 1 fixed128 max_gap_ms=99.04 long_first_ms=1345.56 budget=128 updates=0
+run 1 adaptive512 max_gap_ms=116.86 long_first_ms=388.17 budget=256 updates=1
+run 2 fixed512 max_gap_ms=127.72 long_first_ms=402.06 budget=512 updates=0
+run 2 fixed128 max_gap_ms=85.67 long_first_ms=1315.20 budget=128 updates=0
+run 2 adaptive512 max_gap_ms=117.09 long_first_ms=390.82 budget=256 updates=1
+run 2 naive max_gap_ms=119.29 long_first_ms=78.24 budget=512 updates=0
+run 3 fixed128 max_gap_ms=86.12 long_first_ms=1325.95 budget=128 updates=0
+run 3 adaptive512 max_gap_ms=116.48 long_first_ms=396.23 budget=256 updates=1
+run 3 naive max_gap_ms=119.36 long_first_ms=78.25 budget=512 updates=0
+run 3 fixed512 max_gap_ms=117.20 long_first_ms=387.23 budget=512 updates=0
+CHECK {'all_finished': True, 'free_pages': 64, 'total_pages': 64, 'same_short_tokens': True, 'same_long_token': True, 'runs': 12, 'expected_runs': 12, 'policy_names': ['naive', 'fixed512', 'fixed128', 'adaptive512']}
+
+M3 调度对照（多轮中位数，引擎内固定轨迹）
+  policy       最大停顿(ms)  ITL_P95(ms)  ITL_P99(ms)  长请求首token(ms)  短请求tok/s  峰值显存(MiB)  预算/更新
+       naive      119.292      46.758     119.292            78.238       86.565       3013.311   512/0
+    fixed512      117.477     106.708     117.477           390.875       77.651       3211.276   512/0
+    fixed128       86.116      85.840      86.116          1325.950       62.175       3039.033   128/0
+ adaptive512      116.864     105.623     116.864           390.817       78.634       3211.276   256/1
+相对 naive，fixed512 最大停顿变化 -1.5%，短请求 ITL P99 变化 -1.5%，长请求首 token 时间变化 +399.6%
+相对 naive，fixed128 最大停顿变化 -27.8%，短请求 ITL P99 变化 -27.8%，长请求首 token 时间变化 +1594.8%
+相对 naive，adaptive512 最大停顿变化 -2.0%，短请求 ITL P99 变化 -2.0%，长请求首 token 时间变化 +399.5%
+结果包 /mnt/workspace/llmgo/m3_split_20261221_235359/llmgo_m3_gpu_20261221_235530_865040_results.zip
+LLMGO_COMPLETE gpu

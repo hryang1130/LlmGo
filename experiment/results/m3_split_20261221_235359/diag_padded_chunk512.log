@@ -1,0 +1,39 @@
+GPU NVIDIA A10  dtype=torch.bfloat16
+配置：length=2048 chunk=512 repeat=3 dtype=torch.bfloat16 pages=16 prefix_attention=padded
+USDT:2026-12-21 23:54:08 21639:21639 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-12-21 23:54:08 21639:21639 SyncActivityProfilerHandler.cpp:59] profiler_stop
+
+== 端到端 prefill（中位数，ms）==
+  整段 2048: 79.965
+  分块 512 合计: 124.860
+    chunk 1: 28.988
+    chunk 2: 31.677
+    chunk 3: 31.023
+    chunk 4: 33.682
+  分块/整段 = 1.56x
+
+== norm + lm_head（2048 位置 vs 末位置）==
+  全部 2048 位置: 7.223 ms
+  仅末位置:       0.792 ms
+
+== 单层 kernel 微基准（T=512, past=1536, total=2048）==
+  gather（list 页表，单层）                  0.078 ms
+  gather（设备张量页表，单层）                   0.064 ms
+  构造 bool mask                        0.043 ms
+  bool-mask SDPA（GQA）                 2.341 ms
+  bool-mask SDPA（显式扩展 GQA）            0.393 ms
+  padding-Q causal SDPA               0.289 ms
+  当前块 causal SDPA                     0.059 ms
+  split 前缀+当前块（手写）                    1.822 ms
+
+== torch.profiler：分块 512 单次 prefill 的 top kernels ==
+  aten::mm                                                       29.150 ms
+  ampere_bf16_s16816gemm_bf16_128x128_ldg8_f2f_stages_32x5_t     16.657 ms
+  aten::_flash_attention_forward                                 14.672 ms
+  void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_trai     14.672 ms
+  aten::mul                                                      11.364 ms
+  ampere_bf16_s16816gemm_bf16_128x64_ldg8_f2f_stages_32x6_tn      8.093 ms
+  void at::native::elementwise_kernel<128, 4, at::native::gp      6.361 ms
+  aten::copy_                                                     5.165 ms
+  aten::index                                                     4.595 ms
+  aten::cat                                                       4.338 ms
