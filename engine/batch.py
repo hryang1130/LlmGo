@@ -2,10 +2,12 @@
 
 一个 Request 的生命周期：
 
-    WAITING ──准入──▶ RUNNING(prefill 1 step) ──decode N steps──▶ FINISHED
-       │                    │
-       └──取消──────────────┴──▶ ABORTED（客户端断连 / KV 页不足 / 长度上限）
+    WAITING ──准入──▶ PREFILLING(1..N chunks) ──末块采样──▶ RUNNING ──decode N steps──▶ FINISHED
+       │                    │                                    │
+       └──取消──────────────┴──取消 / KV 页不足 / 长度上限──────┴──▶ ABORTED
 
+naive 模式下 PREFILLING 与 RUNNING 合并为一步完成；M3 分块 prefill 时
+prefill_cursor 记录已写入 KV 的输入 token 数。
 所有状态迁移只在 Scheduler 线程里发生，HTTP 线程只读状态、消费事件队列。
 """
 
@@ -21,6 +23,7 @@ from .cache import SequenceKV
 
 class RequestState(str, Enum):
     WAITING = "waiting"
+    PREFILLING = "prefilling"
     RUNNING = "running"
     FINISHED = "finished"
     ABORTED = "aborted"
@@ -72,6 +75,7 @@ class Request:
     stop_token_ids: frozenset[int] = frozenset()
     state: RequestState = RequestState.WAITING
     seq: SequenceKV | None = None
+    prefill_cursor: int = 0  # 已写入 KV 的输入 token 数（分块 prefill 用）
     out_ids: list[int] = field(default_factory=list)
     next_token: int | None = None
     events: queue.Queue = field(default_factory=queue.Queue)

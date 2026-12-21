@@ -308,6 +308,13 @@ def main() -> None:
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--max-batch-size", type=int, default=8)
     ap.add_argument("--reserve-pages", type=int, default=1)
+    ap.add_argument("--schedule", default="naive", choices=["naive", "fixed", "adaptive"])
+    ap.add_argument("--step-cap", type=int, default=2048)
+    ap.add_argument("--chunk-cap", type=int, default=512)
+    ap.add_argument("--prefill-budget", type=int, default=512)
+    ap.add_argument("--itl-target", type=float, default=0.05)
+    ap.add_argument("--itl-window", type=float, default=0.5)
+    ap.add_argument("--itl-min-samples", type=int, default=32)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
@@ -322,9 +329,14 @@ def main() -> None:
         tid = tok.convert_tokens_to_ids(text)
         if isinstance(tid, int) and tid >= 0:
             stop_ids.add(tid)
-    sched = Scheduler(core, max_batch_size=args.max_batch_size,
-                      reserve_pages=args.reserve_pages,
-                      max_model_len=args.max_model_len, stop_token_ids=stop_ids)
+    sched = Scheduler(
+        core, max_batch_size=args.max_batch_size,
+        reserve_pages=args.reserve_pages,
+        max_model_len=args.max_model_len, stop_token_ids=stop_ids,
+        schedule=args.schedule, step_cap=args.step_cap, chunk_cap=args.chunk_cap,
+        prefill_budget=args.prefill_budget, itl_target=args.itl_target,
+        itl_window=args.itl_window, itl_min_samples=args.itl_min_samples,
+    )
     app = ExecutorServer(core, sched, model_name=args.model_name,
                          host=args.host, port=args.port)
 
@@ -332,7 +344,7 @@ def main() -> None:
     threading.Thread(target=sched.run, args=(app._stop,), daemon=True).start()
     print(f"[engine] listening on http://{args.host}:{args.port}  "
           f"model={args.model} pages={args.num_pages}x{args.page_size} "
-          f"batch<={args.max_batch_size}", flush=True)
+          f"batch<={args.max_batch_size} schedule={args.schedule}", flush=True)
     try:
         app._httpd.serve_forever()
     except KeyboardInterrupt:

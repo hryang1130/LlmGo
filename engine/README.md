@@ -5,20 +5,20 @@
 本目录只保留核心引擎；按里程碑拆分的验收、诊断、压测与实验脚本统一放在
 [`../experiment/`](../experiment/README.md)。
 
-## 当前进度：M1 完成（连续批 + HTTP 执行器 + 压测）
+## 当前进度：M1 完成；M3 调度核心（fixed / adaptive 预算）已实现
 
 | 模块 | 文件 | 状态 |
 |---|---|---|
 | 分页 KV 池 / BlockManager | `cache.py` | ✅ 引用计数、跨页 slot、补齐行跳过、`pages_for` 准入查询 |
 | 批量 KV gather | `cache.py::gather_batched` | ✅ 按页表 batch gather + `seq_lens` mask（M2 换 paged attention 内核） |
 | Qwen3 前向 | `models/qwen3.py` | ✅ `KVBatch` 统一 prefill / 批量 decode；prefill 支持分块与历史前缀，末块才计算 logits |
-| 请求状态机 | `batch.py` | ✅ WAITING→RUNNING→FINISHED/ABORTED，事件队列 + 每请求 TTFT/ITL |
-| 连续批调度 | `scheduler.py` | ✅ 迭代级调度、容量感知准入、取消回收、页账、指标汇总 |
+| 请求状态机 | `batch.py` | ✅ WAITING→PREFILLING→RUNNING→FINISHED/ABORTED，事件队列 + 每请求 TTFT/ITL |
+| 连续批调度 | `scheduler.py` | ✅ naive（M1 基线）/ fixed / adaptive：token 预算 + chunked prefill 与 decode 同轮混跑、页预留准入、防饥饿、取消回收、页账与指标 |
 | OpenAI 兼容执行器 | `server.py` | ✅ `/v1/chat/completions`（SSE）、`/v1/completions`、`/healthz`、`/metrics`，仅标准库 |
 | 负载发生器 | `../experiment/M1/bench.py` | ✅ 闭环并发、TTFT/ITL/goodput 统计、JSONL + summary |
 | 网关切换 | `server/main.go` | ✅ `ENGINE_URL` 指向上游（兼容旧 `LLAMA_SERVER_URL`），/health 探测复用 |
 | 单请求入口（兼容） | `llm.py` | ✅ 仍供 `../experiment/M0/align_hf.py` 与诊断脚本使用 |
-| 单元测试 | `tests/` | ✅ 9（M0）+ 7（调度器）+ 3（批量 decode 等价，纯 CPU 小模型） |
+| 单元测试 | `tests/` | ✅ 41 项（模型/分块前向、分页 KV、批量 decode 等价、调度与预算，纯 CPU 小模型） |
 | 批量 decode 等价性 | `../experiment/M1/check_batch.py` | ✅ 4 条不同长度（含跨页）批量 vs 逐条，argmax 全一致 |
 | M4 单卡干扰实验 | `../experiment/M4/bench_interference.py` | ✅ 整段/分块长输入对照，由根目录 `run.py` 调用 |
 
@@ -43,6 +43,9 @@ M0 修复记录：物理槽分配曾在每层 attention 内执行，28 层使 `n
 # 单机起服务（CUDA 机器，torch 2.8）
 python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
     --num-pages 256 --page-size 256 --max-batch-size 8 --port 8081
+# 固定/自适应预算调度（默认 naive 保留 M1 基线）
+python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
+    --schedule fixed --step-cap 2048 --chunk-cap 512 --prefill-budget 512
 
 # 网关指过来（一期 web/工作流界面照常可用）
 ENGINE_URL=http://127.0.0.1:8081 go run ./server
@@ -64,5 +67,5 @@ M1 验收标准：`pytest engine/tests` 全绿；`python -m experiment.M1.check_
 ## 路线图
 
 - **M2** decode 预处理融合 Triton kernel（`--decode-preprocess original|fused`）+ paged attention 内核，脚本放入 `experiment/M2/`
-- **M3** 单进程内 PD 分离调度（token 预算 + chunked prefill 混跑）+ 容量感知准入细化，脚本放入 `experiment/M3/`
+- **M3** 单进程内 PD 分离调度（token 预算 + chunked prefill 混跑）+ 容量感知准入细化，脚本放入 `experiment/M3/`；调度器核心 fixed/adaptive 与页预留单测已落地，抢占重算与实验脚本待补
 - **M4** vLLM / llama.cpp 双基线对照与投递材料，脚本放入 `experiment/M4/`
