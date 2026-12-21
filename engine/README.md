@@ -14,11 +14,12 @@
 | Qwen3 前向 | `models/qwen3.py` | ✅ `KVBatch` 统一 prefill / 批量 decode；prefill 支持分块与历史前缀，末块才计算 logits |
 | 请求状态机 | `batch.py` | ✅ WAITING→PREFILLING→RUNNING→FINISHED/ABORTED，事件队列 + 每请求 TTFT/ITL |
 | 连续批调度 | `scheduler.py` | ✅ naive（M1 基线）/ fixed / adaptive：token 预算 + chunked prefill 与 decode 同轮混跑、页预留准入、防饥饿、取消回收、页账与指标 |
+| 多轮前缀缓存 | `prefix_cache.py` | ✅ 完整页哈希链、隔离域、请求/缓存引用分离、LRU/FIFO/成本淘汰、页版本；`--prefix-cache off\|lru\|fifo\|cost` |
 | OpenAI 兼容执行器 | `server.py` | ✅ `/v1/chat/completions`（SSE）、`/v1/completions`、`/healthz`、`/metrics`，仅标准库 |
 | 负载发生器 | `../experiment/M1/bench.py` | ✅ 闭环并发、TTFT/ITL/goodput 统计、JSONL + summary |
 | 网关切换 | `server/main.go` | ✅ `ENGINE_URL` 指向上游（兼容旧 `LLAMA_SERVER_URL`），/health 探测复用 |
 | 单请求入口（兼容） | `llm.py` | ✅ 仍供 `../experiment/M0/align_hf.py` 与诊断脚本使用 |
-| 单元测试 | `tests/` | ✅ 41 项（模型/分块前向、分页 KV、批量 decode 等价、调度与预算，纯 CPU 小模型） |
+| 单元测试 | `tests/` | ✅ 61 项（模型/分块前向、分页 KV、批量 decode 等价、调度与预算、前缀缓存，纯 CPU 小模型） |
 | 批量 decode 等价性 | `../experiment/M1/check_batch.py` | ✅ 4 条不同长度（含跨页）批量 vs 逐条，argmax 全一致 |
 | M4 单卡干扰实验 | `../experiment/M4/bench_interference.py` | ✅ 整段/分块长输入对照，由根目录 `run.py` 调用 |
 

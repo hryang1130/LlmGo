@@ -14,6 +14,7 @@ class EngineConfig:
     num_pages: int = 64  # KV 池总页数，M0 单机给足；M3 起由准入控制管理
     max_model_len: int = 4096
     prefix_attention: str = "padded"  # padded | split，分块 prefill 的前缀 attention 实现
+    prefix_cache: str = "off"  # off | lru | fifo | cost，多轮前缀缓存淘汰策略
 
     @property
     def kv_capacity_tokens(self) -> int:

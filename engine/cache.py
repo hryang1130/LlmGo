@@ -18,37 +18,94 @@ class KVPoolExhausted(RuntimeError):
 
 
 class BlockManager:
+    """页分配器：区分请求引用（pinned）与缓存索引引用（可淘汰）。
+
+    账目不变量：free + evictable + pinned = num_pages。
+    - 请求持有引用时页面 pinned，不可淘汰；
+    - 请求释放后若缓存索引仍持有引用，页面转为 evictable；
+    - 缓存淘汰先移除索引引用，请求/缓存引用都归零后才回到 free；
+    - 页号复用时 version 递增，旧缓存条目可通过 version 检测失效。
+    """
+
     def __init__(self, num_pages: int, page_size: int) -> None:
         if num_pages <= 0 or page_size <= 0:
             raise ValueError("num_pages 和 page_size 必须为正")
         self.num_pages = num_pages
         self.page_size = page_size
         self._free: list[int] = list(range(num_pages - 1, -1, -1))  # 栈顶是 0
-        self._refcount: list[int] = [0] * num_pages
+        self._refcount: list[int] = [0] * num_pages       # 请求引用
+        self._cache_ref: list[int] = [0] * num_pages      # 缓存索引引用
+        self._version: list[int] = [0] * num_pages
+        self._evictor = None  # callable() -> bool，池空时回调
+
+    def set_evictor(self, evictor) -> None:
+        self._evictor = evictor
 
     def allocate(self) -> int:
+        while not self._free and self._evictor is not None and self._evictor():
+            pass
         if not self._free:
             raise KVPoolExhausted("KV 页池耗尽")
         page = self._free.pop()
-        assert self._refcount[page] == 0
+        assert self._refcount[page] == 0 and self._cache_ref[page] == 0
         self._refcount[page] = 1
         return page
 
     def incref(self, page: int) -> None:
         self._check(page)
-        assert self._refcount[page] > 0, "不能引用已释放的页"
+        assert self._refcount[page] > 0 or self._cache_ref[page] > 0, "不能引用已释放的页"
         self._refcount[page] += 1
 
     def free(self, page: int) -> None:
         self._check(page)
         assert self._refcount[page] > 0, "重复释放页"
         self._refcount[page] -= 1
-        if self._refcount[page] == 0:
-            self._free.append(page)
+        if self._refcount[page] == 0 and self._cache_ref[page] == 0:
+            self._release_to_free(page)
+
+    def pin_cache(self, page: int) -> None:
+        """缓存索引持有页面引用（发布整页时调用）。"""
+        self._check(page)
+        assert self._refcount[page] > 0 or self._cache_ref[page] > 0, "不能缓存已释放的页"
+        self._cache_ref[page] += 1
+
+    def unpin_cache(self, page: int) -> None:
+        self._check(page)
+        assert self._cache_ref[page] > 0, "重复释放缓存引用"
+        self._cache_ref[page] -= 1
+        if self._refcount[page] == 0 and self._cache_ref[page] == 0:
+            self._release_to_free(page)
+
+    def is_evictable(self, page: int) -> bool:
+        self._check(page)
+        return self._refcount[page] == 0 and self._cache_ref[page] > 0
+
+    def is_cached(self, page: int) -> bool:
+        self._check(page)
+        return self._cache_ref[page] > 0
+
+    def version(self, page: int) -> int:
+        self._check(page)
+        return self._version[page]
+
+    def _release_to_free(self, page: int) -> None:
+        self._version[page] += 1
+        self._free.append(page)
 
     @property
     def num_free_pages(self) -> int:
         return len(self._free)
+
+    @property
+    def num_evictable_pages(self) -> int:
+        return sum(
+            1 for p in range(self.num_pages)
+            if self._refcount[p] == 0 and self._cache_ref[p] > 0
+        )
+
+    @property
+    def num_available_pages(self) -> int:
+        return self.num_free_pages + self.num_evictable_pages
 
     def pages_for(self, num_tokens: int) -> int:
         """容纳 num_tokens 个 token 需要的总页数（准入控制用）。"""
@@ -140,6 +197,9 @@ class SequenceKV:
         self.manager = manager
         self.block_table: list[int] = []
         self.num_tokens = 0  # 已写入 KV 的 token 数
+        self.token_ids: list[int] = []  # 与 num_tokens 对齐的 token id（前缀缓存发布用）
+        self.page_keys: list[str] = []  # 已命中/已发布的整页前缀键
+        self.domain: str = "default"
 
     def ensure_capacity(self, total_tokens: int) -> None:
         need_pages = -(-total_tokens // self.manager.page_size)  # ceil
@@ -161,3 +221,5 @@ class SequenceKV:
             self.manager.free(page)
         self.block_table = []
         self.num_tokens = 0
+        self.token_ids = []
+        self.page_keys = []

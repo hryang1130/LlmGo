@@ -38,6 +38,7 @@ class RequestMetrics:
     token_times: list[float] = field(default_factory=list)
     finish_reason: str = ""
     output_tokens: int = 0
+    prefix_tokens: int = 0  # 命中前缀缓存复用的输入 token 数
 
     @property
     def ttft(self) -> float:
@@ -62,6 +63,7 @@ class RequestMetrics:
             "itl_mean": (sum(itl) / len(itl)) if itl else 0.0,
             "e2e": self.latency,
             "output_tokens": self.output_tokens,
+            "prefix_tokens": self.prefix_tokens,
             "finish_reason": self.finish_reason,
         }
 
@@ -72,6 +74,7 @@ class Request:
     prompt_ids: list[int]
     max_tokens: int = 128
     temperature: float = 0.0
+    domain: str = "default"  # 前缀缓存隔离域
     stop_token_ids: frozenset[int] = frozenset()
     state: RequestState = RequestState.WAITING
     seq: SequenceKV | None = None

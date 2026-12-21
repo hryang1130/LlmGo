@@ -99,10 +99,11 @@ class ExecutorServer:
             )
         return tok(text, add_special_tokens=False)["input_ids"]
 
-    def submit(self, prompt_ids: list[int], max_tokens: int, temperature: float):
+    def submit(self, prompt_ids: list[int], max_tokens: int, temperature: float,
+               domain: str = "default"):
         req_id = "req-" + uuid.uuid4().hex[:12]
         return self.sched.submit(req_id, prompt_ids, max_tokens=max_tokens,
-                                 temperature=temperature)
+                                 temperature=temperature, domain=domain)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -175,7 +176,8 @@ class _Handler(BaseHTTPRequestHandler):
         max_tokens = int(body.get("max_tokens") or 256)
         temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.0)
         stream = bool(body.get("stream"))
-        req = self.app.submit(prompt_ids, max_tokens, temperature)
+        domain = self.headers.get("X-Cache-Domain", "default")
+        req = self.app.submit(prompt_ids, max_tokens, temperature, domain=domain)
 
         if stream:
             self._stream_sse(req, prompt_ids, is_chat=path.startswith("/v1/chat"))
@@ -316,6 +318,8 @@ def main() -> None:
     ap.add_argument("--itl-window", type=float, default=0.5)
     ap.add_argument("--itl-min-samples", type=int, default=32)
     ap.add_argument("--prefix-attention", default="padded", choices=["padded", "split"])
+    ap.add_argument("--prefix-cache", default="off",
+                    choices=["off", "lru", "fifo", "cost"])
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
@@ -323,7 +327,8 @@ def main() -> None:
     cfg = EngineConfig(model_path=args.model, device=args.device, dtype=_DTYPE[args.dtype],
                        page_size=args.page_size, num_pages=args.num_pages,
                        max_model_len=args.max_model_len,
-                       prefix_attention=args.prefix_attention)
+                       prefix_attention=args.prefix_attention,
+                       prefix_cache=args.prefix_cache)
     core = ModelCore(cfg)
     tok = core.tokenizer
     stop_ids = {tok.eos_token_id} if tok.eos_token_id is not None else set()
@@ -347,7 +352,8 @@ def main() -> None:
     print(f"[engine] listening on http://{args.host}:{args.port}  "
           f"model={args.model} pages={args.num_pages}x{args.page_size} "
           f"batch<={args.max_batch_size} schedule={args.schedule} "
-          f"prefix_attn={args.prefix_attention}", flush=True)
+          f"prefix_attn={args.prefix_attention} prefix_cache={args.prefix_cache}",
+          flush=True)
     try:
         app._httpd.serve_forever()
     except KeyboardInterrupt:

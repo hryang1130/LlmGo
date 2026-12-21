@@ -151,12 +151,14 @@ class Scheduler:
         prompt_ids: list[int],
         max_tokens: int = 128,
         temperature: float = 0.0,
+        domain: str = "default",
     ) -> Request:
         req = Request(
             req_id=req_id,
             prompt_ids=list(prompt_ids),
             max_tokens=max(1, max_tokens),
             temperature=temperature,
+            domain=domain,
             stop_token_ids=self.stop_token_ids,
             metrics=RequestMetrics(arrived_at=self.clock()),
         )
@@ -209,7 +211,7 @@ class Scheduler:
             need = self.core.pages_needed(req.num_prompt_tokens)
             # 池空闲时（没有运行中序列）不必为 decode 增长留余量
             reserve = self.reserve_pages if self.running else 0
-            if self.core.num_free_pages < need + reserve:
+            if self._available_pages() < need + reserve:
                 break  # 页不够：留队等回收（M3 起由额度对账细化）
             self.waiting.popleft()
             self._prefill(req, now)
@@ -227,8 +229,13 @@ class Scheduler:
     def _prefill(self, req: Request, now: float) -> None:
         seq = self.core.new_seq()
         req.seq = seq
+        prefix_len = self._attach_prefix(seq, req)
+        ids = req.prompt_ids[prefix_len:]
         try:
-            logits = self.core.prefill(seq, req.prompt_ids)
+            if hasattr(self.core, "attach_prefix"):
+                logits = self.core.prefill(seq, ids, domain=req.domain)
+            else:
+                logits = self.core.prefill(seq, ids)
         except KVPoolExhausted:
             seq.release()
             req.seq = None
@@ -354,10 +361,12 @@ class Scheduler:
     def _admit_waiting(self, req: Request) -> None:
         self.waiting.remove(req)
         req.state = RequestState.PREFILLING
-        req.prefill_cursor = 0
-        req.seq = self.core.new_seq()
+        seq = self.core.new_seq()
+        req.seq = seq
+        prefix_len = self._attach_prefix(seq, req)
+        req.prefill_cursor = prefix_len
         self.prefilling.append(req)
-        pages = self.core.pages_needed(req.num_prompt_tokens)
+        pages = self.core.pages_needed(req.num_prompt_tokens) - self.core.pages_needed(prefix_len)
         if pages > 0:
             self.reserved[req.req_id] = pages
         self.num_admitted += 1
@@ -377,7 +386,7 @@ class Scheduler:
             return False
         need = self.core.pages_needed(req.num_prompt_tokens)
         available = (
-            self.core.num_free_pages
+            self._available_pages()
             - self._reserved_total()
             - self._next_decode_growth()
         )
@@ -437,12 +446,23 @@ class Scheduler:
         self._window_itl.clear()
 
     # ---------------- 内部公共逻辑 ----------------
+    def _available_pages(self) -> int:
+        avail = getattr(self.core, "num_available_pages", None)
+        return int(avail) if avail is not None else self.core.num_free_pages
+
+    def _attach_prefix(self, seq: SequenceKV, req: Request) -> int:
+        fn = getattr(self.core, "attach_prefix", None)
+        if fn is None:
+            return 0
+        matched = int(fn(seq, req.prompt_ids, domain=req.domain))
+        req.metrics.prefix_tokens = matched
+        return matched
     def _decode(self, now: float, reserved_pages: int = 0) -> int:
         if not self.running:
             return 0
         reqs: list[Request] = []
         grow_needed = 0
-        free = max(0, self.core.num_free_pages - reserved_pages)
+        free = max(0, self._available_pages() - reserved_pages)
         for req in list(self.running):
             seq = req.seq
             assert seq is not None
@@ -555,9 +575,15 @@ class Scheduler:
             },
             "kv": {
                 "free_pages": self.core.num_free_pages,
+                "evictable_pages": getattr(self.core, "num_evictable_pages", 0),
+                "available_pages": self._available_pages(),
                 "total_pages": self.core.num_total_pages,
                 "reserved_pages": self._reserved_total(),
             },
+            "prefix_cache": (
+                self.core.prefix_cache.summary()
+                if getattr(self.core, "prefix_cache", None) is not None else None
+            ),
             "budget": {
                 "schedule": self.schedule,
                 "prefill_budget": self.prefill_budget,
