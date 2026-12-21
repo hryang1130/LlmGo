@@ -15,6 +15,9 @@ class EngineConfig:
     max_model_len: int = 4096
     prefix_attention: str = "padded"  # padded | split，分块 prefill 的前缀 attention 实现
     prefix_cache: str = "off"  # off | lru | fifo | cost，多轮前缀缓存淘汰策略
+    backend: str = "torch"  # torch | flashinfer | flashkernels
+    kv_cache_dtype: str = "bf16"  # bf16 | fp8_e4m3fn
+    cuda_graph: str = "off"  # off | decode
 
     @property
     def kv_capacity_tokens(self) -> int:

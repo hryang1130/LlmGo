@@ -25,6 +25,7 @@ from pathlib import Path
 
 import torch
 
+from .backends import BackendUnavailable
 from .config import EngineConfig
 from .core import ModelCore
 from .scheduler import Scheduler
@@ -171,6 +172,9 @@ class _Handler(BaseHTTPRequestHandler):
                 "queue": s["queue"], "model": self.app.model_name,
                 "budget": s["budget"], "prefix_cache": s["prefix_cache"],
                 "prefix_attention": self.app.core.config.prefix_attention,
+                "backend": self.app.core.config.backend,
+                "kv_cache_dtype": self.app.core.config.kv_cache_dtype,
+                "cuda_graph": self.app.core.config.cuda_graph,
             })
         elif path == "/v1/models":
             self._json({"object": "list", "data": [{
@@ -181,6 +185,9 @@ class _Handler(BaseHTTPRequestHandler):
             summary["engine"] = {
                 "model": self.app.model_name,
                 "prefix_attention": self.app.core.config.prefix_attention,
+                "backend": self.app.core.config.backend,
+                "kv_cache_dtype": self.app.core.config.kv_cache_dtype,
+                "cuda_graph": self.app.core.config.cuda_graph,
             }
             self._json(summary)
         elif path == "/favicon.ico":
@@ -389,6 +396,11 @@ def main() -> None:
     ap.add_argument("--prefix-attention", default="padded", choices=["padded", "split"])
     ap.add_argument("--prefix-cache", default="lru",
                     choices=["off", "lru", "fifo", "cost"])
+    ap.add_argument("--backend", default="torch",
+                    choices=["torch", "flashinfer", "flashkernels"])
+    ap.add_argument("--kv-cache-dtype", default="bf16",
+                    choices=["bf16", "fp8_e4m3fn"])
+    ap.add_argument("--cuda-graph", default="off", choices=["off", "decode"])
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
@@ -397,8 +409,14 @@ def main() -> None:
                        page_size=args.page_size, num_pages=args.num_pages,
                        max_model_len=args.max_model_len,
                        prefix_attention=args.prefix_attention,
-                       prefix_cache=args.prefix_cache)
-    core = ModelCore(cfg)
+                       prefix_cache=args.prefix_cache,
+                       backend=args.backend, kv_cache_dtype=args.kv_cache_dtype,
+                       cuda_graph=args.cuda_graph)
+    try:
+        core = ModelCore(cfg)
+    except BackendUnavailable as exc:
+        print(f"[engine] 后端不可用: {exc}", flush=True)
+        raise SystemExit(2)
     tok = core.tokenizer
     stop_ids = {tok.eos_token_id} if tok.eos_token_id is not None else set()
     for text in ("<|im_end|>", "<|endoftext|>"):
@@ -421,8 +439,9 @@ def main() -> None:
     print(f"[engine] listening on http://{args.host}:{args.port}  "
           f"model={args.model} pages={args.num_pages}x{args.page_size} "
           f"batch<={args.max_batch_size} schedule={args.schedule} "
-          f"prefix_attn={args.prefix_attention} prefix_cache={args.prefix_cache}",
-          flush=True)
+          f"prefix_attn={args.prefix_attention} prefix_cache={args.prefix_cache} "
+          f"backend={args.backend} kv_cache_dtype={args.kv_cache_dtype} "
+          f"cuda_graph={args.cuda_graph}", flush=True)
     try:
         app._httpd.serve_forever()
     except KeyboardInterrupt:

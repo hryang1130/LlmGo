@@ -19,8 +19,9 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 
+from ..backends.torch_backend import TorchBackend
 from ..cache import KVCache, SequenceKV
-from ..layers import RMSNorm, RotaryEmbedding, prefix_chunk_attention, sdpa_attention
+from ..layers import RMSNorm, RotaryEmbedding
 
 
 @dataclass
@@ -90,6 +91,7 @@ class Qwen3Attention(nn.Module):
         layer_idx: int,
         kv_cache: KVCache,
         kb: KVBatch,
+        backend,
     ) -> torch.Tensor:
         B, T, _ = hidden.shape
         q = self.q_proj(hidden).view(B, T, self.num_heads, self.head_dim)
@@ -100,40 +102,12 @@ class Qwen3Attention(nn.Module):
         q = self.rotary(q, positions)
         k = self.rotary(k, positions)
 
-        # 写分页 KV：本次 forward 的 B*T 个 token 各自落到 slots 指定的物理槽
-        kv_cache.write(
-            layer_idx,
-            kb.slots.reshape(-1),
-            k.reshape(-1, self.num_kv_heads, self.head_dim),
-            v.reshape(-1, self.num_kv_heads, self.head_dim),
-        )
-
+        # 唯一后端接入点：投影/归一化/RoPE 之后、输出投影之前。
         if kb.mode == "prefill":
-            if kb.prefix_len:
-                past = kb.prefix_len
-                if kb.prefix_attention == "split":
-                    keys, values = kv_cache.gather(layer_idx, kb.prefix_pages, past)
-                    out = prefix_chunk_attention(
-                        q, keys[None], values[None], k, v
-                    )
-                else:
-                    keys, values = kv_cache.gather(layer_idx, kb.prefix_pages, past + T)
-                    # 因果对齐：当前块的 query 对应总序列的最后 T 行。q 前面补 past 行零后，
-                    # 方阵 causal SDPA 与“显式 [T, past+T] 掩码”数学等价，且走快路径。
-                    q_pad = torch.cat(
-                        [q.new_zeros((B, past, self.num_heads, self.head_dim)), q], dim=1
-                    )
-                    out = sdpa_attention(q_pad, keys[None], values[None], causal=True)[:, past:]
-            else:
-                out = sdpa_attention(q, k, v, causal=True)
+            out = backend.prefill(q, k, v, layer_idx=layer_idx, kv_cache=kv_cache, kb=kb)
         else:
             assert T == 1, "decode 每步每序列只进 1 个 token"
-            k_all, v_all = kv_cache.gather_batched(layer_idx, kb.block_tables, kb.seq_lens)
-            mask = torch.arange(k_all.shape[1], device=k_all.device).unsqueeze(0) < \
-                kb.seq_lens.unsqueeze(1)  # [B, Lmax]
-            out = sdpa_attention(
-                q, k_all, v_all, causal=False, attn_mask=mask.unsqueeze(1)
-            )
+            out = backend.decode(q, k, v, layer_idx=layer_idx, kv_cache=kv_cache, kb=kb)
         return self.o_proj(out.reshape(B, T, self.num_heads * self.head_dim))
 
 
@@ -159,9 +133,9 @@ class Qwen3DecoderLayer(nn.Module):
         self.input_layernorm = RMSNorm(cfg["hidden_size"], eps)
         self.post_attention_layernorm = RMSNorm(cfg["hidden_size"], eps)
 
-    def forward(self, hidden, positions, layer_idx, kv_cache, kb):
+    def forward(self, hidden, positions, layer_idx, kv_cache, kb, backend):
         hidden = hidden + self.self_attn(
-            self.input_layernorm(hidden), positions, layer_idx, kv_cache, kb
+            self.input_layernorm(hidden), positions, layer_idx, kv_cache, kb, backend
         )
         hidden = hidden + self.mlp(self.post_attention_layernorm(hidden))
         return hidden
@@ -174,12 +148,14 @@ class Qwen3ForCausalLM(nn.Module):
         device: str = "cpu",
         dtype: torch.dtype = torch.float32,
         prefix_attention: str = "padded",
+        backend=None,
     ) -> None:
         super().__init__()
         if prefix_attention not in ("padded", "split"):
             raise ValueError(f"未知 prefix_attention: {prefix_attention}")
         self.cfg = cfg
         self.prefix_attention = prefix_attention
+        self.backend = backend or TorchBackend()
         hidden = cfg["hidden_size"]
         rotary = RotaryEmbedding(
             cfg.get("head_dim", hidden // cfg["num_attention_heads"]),
@@ -204,10 +180,12 @@ class Qwen3ForCausalLM(nn.Module):
         device: str = "cpu",
         dtype: torch.dtype = torch.float32,
         prefix_attention: str = "padded",
+        backend=None,
     ):
         with open(os.path.join(model_path, "config.json"), encoding="utf-8") as f:
             cfg = json.load(f)
-        model = cls(cfg, device=device, dtype=dtype, prefix_attention=prefix_attention)
+        model = cls(cfg, device=device, dtype=dtype, prefix_attention=prefix_attention,
+                    backend=backend)
         state = _load_safetensors_state(model_path)
         missing, unexpected = model.load_state_dict(_strip_prefix(state), strict=False)
         missing = [k for k in missing if k != "lm_head.weight" or not cfg.get("tie_word_embeddings")]
@@ -258,7 +236,7 @@ class Qwen3ForCausalLM(nn.Module):
         kb = KVBatch.build(seqs, slots, mode, dev)
         kb.prefix_attention = self.prefix_attention
         for i, layer in enumerate(self.layers):
-            hidden = layer(hidden, positions, i, kv_cache, kb)
+            hidden = layer(hidden, positions, i, kv_cache, kb, self.backend)
         if logits_to_keep is not None:
             if logits_to_keep == 0:
                 return None

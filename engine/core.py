@@ -16,6 +16,7 @@ import json
 
 import torch
 
+from .backends import BackendUnavailable, load_backend
 from .cache import BlockManager, KVCache, SequenceKV
 from .config import EngineConfig
 from .models import Qwen3ForCausalLM
@@ -25,9 +26,11 @@ from .prefix_cache import PrefixCache
 class ModelCore:
     def __init__(self, config: EngineConfig) -> None:
         self.config = config
+        # 后端在加载权重前选定并校验：不可用时启动阶段明确失败，不静默回退。
+        self.backend = load_backend(config.backend, config)
         self.model = Qwen3ForCausalLM.from_pretrained(
             config.model_path, device=config.device, dtype=config.dtype,
-            prefix_attention=config.prefix_attention,
+            prefix_attention=config.prefix_attention, backend=self.backend,
         )
         cfg = self.model.cfg
         self.blocks = BlockManager(config.num_pages, config.page_size)
