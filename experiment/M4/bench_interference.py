@@ -17,10 +17,14 @@ from engine.models import Qwen3ForCausalLM
 
 def probe(core, ids, chunk):
     """整段/分块走相同的后继 token，单独检查每步 logits。"""
+    assert chunk > 0
     seq = core.new_seq()
     try:
+        last = None
         for i in range(0, len(ids), chunk):
-            last = core.prefill(seq, ids[i:i+chunk])
+            part = ids[i:i+chunk]
+            last = core.prefill_chunk(seq, part, is_last=(i + len(part) >= len(ids)))
+        assert last is not None
         result = [last.float().clone()]
         for token in ids[:8]:
             result.append(core.decode([seq], [token])[0].float().clone())
@@ -48,10 +52,11 @@ def run_case(core, prompts, long_ids, chunk, steps=32, inject_after=4):
                 if first is None:
                     first = prev
                 part = long_ids[cursor:cursor+chunk]
+                is_last = cursor + len(part) == len(long_ids)
                 t0 = clock()
-                logits = core.prefill(long_seq, part)
+                logits = core.prefill_chunk(long_seq, part, is_last=is_last)
                 cursor += len(part)
-                if cursor == len(long_ids):
+                if is_last:
                     long_token = int(logits.argmax())
                 del logits
                 sync()

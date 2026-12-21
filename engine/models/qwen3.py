@@ -31,15 +31,16 @@ class KVBatch:
     mode        "prefill" | "decode"
     block_tables[B, P]  仅 decode 用：每条序列的页表（右侧 padding 复用页 0，被 mask 屏蔽）
     seq_lens    [B]     仅 decode 用：各序列已写入的 token 数（含本步）
+    prefix_pages       仅 prefill 用：已写入缓存的历史 token 所在物理页（设备张量，全部层共用）
+    prefix_len         仅 prefill 用：历史 token 数（不含当前块）
     """
 
     slots: torch.Tensor
     mode: str
     block_tables: torch.Tensor | None = None
     seq_lens: torch.Tensor | None = None
-    prefix_pages: list[int] | None = None
+    prefix_pages: torch.Tensor | None = None
     prefix_len: int = 0
-    causal_mask: torch.Tensor | None = None
 
     @staticmethod
     def build(
@@ -59,12 +60,9 @@ class KVBatch:
         total = seqs[0].num_tokens
         past = total - slots.shape[1]
         if past:
-            # 所有层共享一次构造的绝对位置掩码。当前块的 KV 也已写入池。
-            mask = torch.arange(total, device=device)[None, :] <= torch.arange(
-                past, total, device=device
-            )[:, None]
-            return KVBatch(slots, mode, prefix_pages=seqs[0].block_table,
-                           prefix_len=past, causal_mask=mask[None])
+            # 页表转设备张量一次，所有层复用；因果可见性由 padding + causal SDPA 保证。
+            pages = torch.tensor(seqs[0].block_table, dtype=torch.long, device=device)
+            return KVBatch(slots, mode, prefix_pages=pages, prefix_len=past)
         return KVBatch(slots=slots, mode=mode)
 
 
@@ -112,8 +110,13 @@ class Qwen3Attention(nn.Module):
         if kb.mode == "prefill":
             if kb.prefix_len:
                 keys, values = kv_cache.gather(layer_idx, kb.prefix_pages, kb.prefix_len + T)
-                out = sdpa_attention(q, keys[None], values[None], causal=False,
-                                     attn_mask=kb.causal_mask)
+                # 因果对齐：当前块的 query 对应总序列的最后 T 行。q 前面补 past 行零后，
+                # 方阵 causal SDPA 与“显式 [T, past+T] 掩码”数学等价，且走快路径。
+                past = kb.prefix_len
+                q_pad = torch.cat(
+                    [q.new_zeros((B, past, self.num_heads, self.head_dim)), q], dim=1
+                )
+                out = sdpa_attention(q_pad, keys[None], values[None], causal=True)[:, past:]
             else:
                 out = sdpa_attention(q, k, v, causal=True)
         else:
@@ -202,14 +205,21 @@ class Qwen3ForCausalLM(nn.Module):
         kv_cache: KVCache,
         seqs: list[SequenceKV],
         mode: str = "prefill",
-    ) -> torch.Tensor:
-        """返回全位置 logits [B, T, vocab]（调用方取 [:, -1] 采样）。
+        logits_to_keep: int | None = None,
+    ) -> torch.Tensor | None:
+        """返回 logits。
+
+        logits_to_keep=None 时返回全部位置 [B, T, vocab]（兼容旧调用与单测）；
+        正整数 k 只对最后 k 个位置做 norm + lm_head，返回 [B, k, vocab]；
+        0 表示中间分块不需要 logits，直接返回 None，省掉不必要的投影。
 
         slots 由这里统一分配：每次 forward 只按 token 数递增一次，所有层共用。
         M0 曾把 slot 分配放进每层 attention，导致 num_tokens 按层数放大。
         """
         B, T = input_ids.shape
         assert len(seqs) == B, "seqs 与 batch 维必须一一对应"
+        if logits_to_keep is not None and (logits_to_keep < 0 or logits_to_keep > T):
+            raise ValueError(f"logits_to_keep={logits_to_keep} 越界（序列长度 {T}）")
         dev = self.device
         hidden = self.embed_tokens(input_ids)
 
@@ -226,6 +236,10 @@ class Qwen3ForCausalLM(nn.Module):
         kb = KVBatch.build(seqs, slots, mode, dev)
         for i, layer in enumerate(self.layers):
             hidden = layer(hidden, positions, i, kv_cache, kb)
+        if logits_to_keep is not None:
+            if logits_to_keep == 0:
+                return None
+            hidden = hidden[:, -logits_to_keep:]
         return self.lm_head(self.norm(hidden))
 
     def num_kv_pages_needed(self, num_tokens: int, page_size: int) -> int:

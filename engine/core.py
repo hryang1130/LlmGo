@@ -64,10 +64,24 @@ class ModelCore:
         return self.blocks.pages_for(num_tokens)
 
     @torch.no_grad()
-    def prefill(self, seq: SequenceKV, ids: list[int]) -> torch.Tensor:
+    def prefill_chunk(
+        self, seq: SequenceKV, ids: list[int], *, is_last: bool = True
+    ) -> torch.Tensor | None:
+        """追加一个 prefill 块；只在末块计算并返回末位置 logits [vocab]。"""
         ids_t = torch.tensor([ids], dtype=torch.long, device=self.device)
-        logits = self.model(ids_t, self.kv_cache, [seq], mode="prefill")
+        logits = self.model(
+            ids_t, self.kv_cache, [seq], mode="prefill",
+            logits_to_keep=1 if is_last else 0,
+        )
+        if logits is None:
+            return None
         return logits[0, -1]
+
+    @torch.no_grad()
+    def prefill(self, seq: SequenceKV, ids: list[int]) -> torch.Tensor:
+        logits = self.prefill_chunk(seq, ids, is_last=True)
+        assert logits is not None
+        return logits
 
     @torch.no_grad()
     def decode(self, seqs: list[SequenceKV], tokens: list[int]) -> torch.Tensor:

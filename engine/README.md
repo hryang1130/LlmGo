@@ -11,7 +11,7 @@
 |---|---|---|
 | 分页 KV 池 / BlockManager | `cache.py` | ✅ 引用计数、跨页 slot、补齐行跳过、`pages_for` 准入查询 |
 | 批量 KV gather | `cache.py::gather_batched` | ✅ 按页表 batch gather + `seq_lens` mask（M2 换 paged attention 内核） |
-| Qwen3 前向 | `models/qwen3.py` | ✅ `KVBatch` 统一 prefill / 批量 decode；prefill 整段单序列 |
+| Qwen3 前向 | `models/qwen3.py` | ✅ `KVBatch` 统一 prefill / 批量 decode；prefill 支持分块与历史前缀，末块才计算 logits |
 | 请求状态机 | `batch.py` | ✅ WAITING→RUNNING→FINISHED/ABORTED，事件队列 + 每请求 TTFT/ITL |
 | 连续批调度 | `scheduler.py` | ✅ 迭代级调度、容量感知准入、取消回收、页账、指标汇总 |
 | OpenAI 兼容执行器 | `server.py` | ✅ `/v1/chat/completions`（SSE）、`/v1/completions`、`/healthz`、`/metrics`，仅标准库 |

@@ -98,15 +98,19 @@ class KVCache:
     def gather(
         self,
         layer_idx: int,
-        block_table: list[int],
+        block_table: list[int] | torch.Tensor,
         num_tokens: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """按 block table 顺序取出前 num_tokens 个 token 的 K/V。
 
         返回 [num_tokens, num_kv_heads, head_dim]。M0 用 gather 实现，
         M2 后由融合 kernel / paged attention 直接在页上读。
+        block_table 可以是 Python 列表，也可以是已搬到设备的张量（每层复用）。
         """
-        pages = torch.tensor(block_table, dtype=torch.long, device=self.k.device)
+        if isinstance(block_table, torch.Tensor):
+            pages = block_table.to(device=self.k.device, dtype=torch.long)
+        else:
+            pages = torch.tensor(block_table, dtype=torch.long, device=self.k.device)
         k = self.k[layer_idx, pages].reshape(-1, *self.k.shape[3:])[:num_tokens]
         v = self.v[layer_idx, pages].reshape(-1, *self.v.shape[3:])[:num_tokens]
         return k, v
