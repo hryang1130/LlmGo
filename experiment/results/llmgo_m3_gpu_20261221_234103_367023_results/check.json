@@ -1,0 +1,15 @@
+{
+  "all_finished": true,
+  "free_pages": 64,
+  "total_pages": 64,
+  "same_short_tokens": true,
+  "same_long_token": true,
+  "runs": 12,
+  "expected_runs": 12,
+  "policy_names": [
+    "naive",
+    "fixed512",
+    "fixed128",
+    "adaptive512"
+  ]
+}

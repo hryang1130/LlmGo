@@ -1,0 +1,47 @@
+{
+  "device": "NVIDIA A10",
+  "cuda": "13.0",
+  "torch": "2.13.0+cu130",
+  "python": "3.12.13",
+  "dtype": "torch.bfloat16",
+  "total_pages": 64,
+  "page_size": 256,
+  "batch": 4,
+  "input_lengths": [
+    128,
+    128,
+    128,
+    128
+  ],
+  "long_length": 2048,
+  "short_tokens": 32,
+  "inject_after": 4,
+  "rounds": 3,
+  "policies": {
+    "naive": {
+      "schedule": "naive"
+    },
+    "fixed512": {
+      "schedule": "fixed",
+      "step_cap": 2048,
+      "chunk_cap": 512,
+      "prefill_budget": 512
+    },
+    "fixed128": {
+      "schedule": "fixed",
+      "step_cap": 2048,
+      "chunk_cap": 512,
+      "prefill_budget": 128
+    },
+    "adaptive512": {
+      "schedule": "adaptive",
+      "step_cap": 2048,
+      "chunk_cap": 512,
+      "prefill_budget": 512,
+      "itl_target": 0.05,
+      "itl_window": 0.5,
+      "itl_min_samples": 32
+    }
+  },
+  "policy": "engine scheduler only, greedy, fixed token budget, no EOS"
+}

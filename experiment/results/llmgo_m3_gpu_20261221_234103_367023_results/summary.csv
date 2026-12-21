@@ -1,0 +1,5 @@
+policy,max_gap_ms,short_itl_p95_ms,short_itl_p99_ms,long_first_ms,short_decode_tok_s,peak_mib,budget_final,budget_updates
+naive,118.235,46.465,118.235,77.505,87.493,3013.311,512,0
+fixed512,75.702,74.109,75.702,294.299,84.17,2993.191,512,0
+fixed128,86.44,78.64,86.44,1175.57,66.49,2993.191,128,0
+adaptive512,74.703,72.537,74.703,292.954,83.744,2993.191,256,1

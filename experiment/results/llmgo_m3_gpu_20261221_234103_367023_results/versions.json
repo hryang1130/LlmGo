@@ -1,0 +1,17 @@
+{
+  "torch": "2.13.0",
+  "modelscope": "1.40.1",
+  "safetensors": "0.8.0",
+  "transformers": "5.16.1",
+  "mode": "gpu",
+  "model": "local",
+  "script_sha256": "593477e2702103fbc562361046524bc89cba17cad46b940a0410839108148483",
+  "policies": [
+    "naive",
+    "fixed512",
+    "fixed128",
+    "adaptive512"
+  ],
+  "short_tokens": 32,
+  "inject_after": 4
+}
