@@ -1,0 +1,34 @@
+{
+  "same_outputs": true,
+  "hit_expected": true,
+  "within_max_reuse": true,
+  "domain_isolation_zero_hits": true,
+  "eviction_pressure_exercised": true,
+  "evictions_by_policy": {
+    "off": 0,
+    "lru": 180,
+    "fifo": 189,
+    "cost": 180
+  },
+  "free_pages_after_clear": true,
+  "free_pages": {
+    "off": 64,
+    "lru": 64,
+    "fifo": 64,
+    "cost": 64
+  },
+  "total_pages": {
+    "off": 64,
+    "lru": 64,
+    "fifo": 64,
+    "cost": 64
+  },
+  "runs": 444,
+  "expected_runs": 444,
+  "policy_names": [
+    "off",
+    "lru",
+    "fifo",
+    "cost"
+  ]
+}
