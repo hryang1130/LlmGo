@@ -29,6 +29,7 @@ from pathlib import Path
 
 import torch
 
+from engine.batch import RequestState
 from engine.config import EngineConfig
 from engine.core import ModelCore
 from engine.models import Qwen3ForCausalLM
@@ -161,6 +162,31 @@ def build_cases(streams: dict[str, list[int]], page_size: int, vocab: int) -> li
             "expected": 0 if i == 0 else None,
         })
     cases.append({"name": "eviction_pressure", "requests": pressure})
+
+    # cost vs LRU：前缀 A 多次命中（hits 高但不再新鲜），前缀 B 只出现过一次；
+    # 再用大量唯一长输入制造淘汰压力，随后分别查询 A / B 看哪个策略保留了什么。
+    shared_a = _seg(streams["segA"], 4 * P)
+    shared_b = _seg(streams["segB"], 4 * P)
+    cvl_requests = []
+    for i in range(4):
+        tail = _seg(streams[f"p{i}"], P)
+        cvl_requests.append({
+            "prompt": shared_a + tail, "domain": "cvl",
+            "expected": 0 if i == 0 else 4 * P,
+        })
+    cvl_requests.append({
+        "prompt": shared_b + _seg(streams["p10"], P), "domain": "cvl", "expected": 0,
+    })
+    for i in range(12):
+        prompt = _seg(streams[f"p{i}"], 5 * P)
+        cvl_requests.append({"prompt": prompt, "domain": "cvl", "expected": 0})
+    cvl_requests.append({
+        "prompt": shared_a + _seg(streams["p20"], P), "domain": "cvl", "expected": None,
+    })
+    cvl_requests.append({
+        "prompt": shared_b + _seg(streams["p21"], P), "domain": "cvl", "expected": None,
+    })
+    cases.append({"name": "cost_vs_lru", "requests": cvl_requests})
     return cases
 
 
@@ -228,6 +254,94 @@ def run_policy(
     return rows, check
 
 
+def run_shared_cancel(
+    core: ModelCore, streams: dict[str, list[int]], policy: str, page_size: int,
+    max_tokens: int = 3,
+) -> dict:
+    """共享前缀的两个并发请求中取消一个，验证另一个输出与页账不受影响。"""
+    P = page_size
+    if core.prefix_cache is not None:
+        core.clear_prefix_cache()
+    base_prompt = _seg(streams["sys"], 3 * P) + _seg(streams["segA"], P)
+    warm_prompt = base_prompt + _seg(streams["p20"], P)
+    sched_kwargs = dict(
+        max_batch_size=2, max_model_len=4096, stop_token_ids=set(), schedule="fixed",
+        step_cap=2048, chunk_cap=512, prefill_budget=512,
+    )
+    warm_sched = Scheduler(core, **sched_kwargs)
+    warm_sched.submit("warm", warm_prompt, max_tokens=1, domain="cancel")
+    for _ in range(200):
+        warm_sched.step()
+        if not (warm_sched.waiting or warm_sched.running or warm_sched.prefilling
+                or warm_sched.recomputing):
+            break
+
+    qa = base_prompt + _seg(streams["p21"], P)
+    qb = base_prompt + _seg(streams["p22"], P)
+    sched = Scheduler(core, **sched_kwargs)
+    ra = sched.submit("cancel-a", qa, max_tokens=max_tokens, domain="cancel")
+    rb = sched.submit("cancel-b", qb, max_tokens=max_tokens, domain="cancel")
+    for _ in range(400):
+        if len(ra.out_ids) >= 1 and ra.state not in (RequestState.FINISHED, RequestState.ABORTED):
+            sched.cancel(ra.req_id)
+        sched.step()
+        if not (sched.waiting or sched.running or sched.prefilling or sched.recomputing):
+            break
+    result = {
+        "policy": policy,
+        "cancelled_reason": ra.metrics.finish_reason,
+        "cancelled_prefix_tokens": ra.metrics.prefix_tokens,
+        "survivor_prefix_tokens": rb.metrics.prefix_tokens,
+        "survivor_output_ids": list(rb.out_ids),
+        "survivor_finished": rb.state is RequestState.FINISHED,
+        "free_pages": core.num_free_pages,
+        "total_pages": core.num_total_pages,
+    }
+    if core.prefix_cache is not None:
+        core.clear_prefix_cache()
+    result["free_pages_after_clear"] = core.num_free_pages
+    result["free_ok"] = core.num_free_pages == core.num_total_pages
+    return result
+
+
+@torch.inference_mode()
+def logits_alignment_check(
+    off_core: ModelCore, cache_core: ModelCore, streams: dict[str, list[int]],
+    page_size: int,
+) -> dict:
+    """缓存命中与无缓存全量 prefill 的末位置 logits 对齐检查。"""
+    P = page_size
+    prompt = _seg(streams["sys"], 3 * P) + _seg(streams["segA"], P) + _seg(streams["segB"], P)
+    if off_core.prefix_cache is not None:
+        off_core.clear_prefix_cache()
+    seq_ref = off_core.new_seq()
+    ref = off_core.prefill(seq_ref, prompt, domain="logit-check")
+    seq_ref.release()
+    if cache_core.prefix_cache is not None:
+        cache_core.clear_prefix_cache()
+    warm = cache_core.new_seq()
+    cache_core.prefill(warm, prompt, domain="logit-check")
+    warm.release()
+    seq = cache_core.new_seq()
+    matched = cache_core.attach_prefix(seq, prompt, domain="logit-check")
+    got = cache_core.prefill(seq, prompt[matched:], domain="logit-check")
+    seq.release()
+    if cache_core.prefix_cache is not None:
+        cache_core.clear_prefix_cache()
+    diff = (got.float() - ref.float()).abs()
+    rel_l2 = float(diff.norm() / ref.float().norm().clamp_min(1e-7))
+    return {
+        "matched_tokens": matched,
+        "max_abs": float(diff.max()),
+        "relative_l2": rel_l2,
+        "top1_match": int(got.argmax()) == int(ref.argmax()),
+        "ok": bool(float(diff.max()) < float("inf") and rel_l2 <= 0.05
+                   and int(got.argmax()) == int(ref.argmax())),
+        "free_pages": cache_core.num_free_pages,
+        "total_pages": cache_core.num_total_pages,
+    }
+
+
 def experiment(
     make_core,
     path: str | Path,
@@ -275,6 +389,17 @@ def experiment(
     with (path / "runs.jsonl").open("w", encoding="utf8") as fp:
         for row in all_rows:
             fp.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    # 共享前缀并发取消 + 命中/无缓存 logits 对齐检查
+    shared_cancel: dict[str, dict] = {}
+    for p in policy_names:
+        shared_cancel[p] = run_shared_cancel(cores[p], streams, p, page_size)
+    logits_check: dict[str, dict] = {}
+    off_core = cores["off"]
+    for p in policy_names:
+        if p == "off":
+            continue
+        logits_check[p] = logits_alignment_check(off_core, cores[p], streams, page_size)
 
     # 汇总：每个 policy × case × turn 的中位数
     summary: dict = {"policies": {}}
@@ -324,6 +449,8 @@ def experiment(
             ),
         }
         summary["policies"][p] = {"cases": cases_summary, "stats": stats}
+    summary["shared_cancel"] = shared_cancel
+    summary["logits_check"] = logits_check
 
     # 检查：输出对齐、复用页数精确、隔离域零命中、页账归零
     off_outputs = {
@@ -339,6 +466,24 @@ def experiment(
         any(r["policy"] == p and r["cache_evictions"] > 0 for r in pressure_rows)
         for p in policy_names if p != "off"
     )
+    off_cancel = shared_cancel.get("off")
+    shared_cancel_ok = all(
+        v["survivor_finished"] and v["free_ok"]
+        and (off_cancel is None or v["survivor_output_ids"] == off_cancel["survivor_output_ids"])
+        for v in shared_cancel.values()
+    )
+    shared_cancel_reused = all(
+        v["survivor_prefix_tokens"] > 0 for p, v in shared_cancel.items() if p != "off"
+    )
+    cvl_rows = [r for r in all_rows if r["case"] == "cost_vs_lru"]
+    cvl_query_turn = max((r["turn"] for r in cvl_rows), default=-1)
+    cvl_query_reuse = {
+        p: statistics.median(
+            r["prefix_tokens"] for r in cvl_rows
+            if r["policy"] == p and r["turn"] >= cvl_query_turn - 1
+        ) if any(r["policy"] == p for r in cvl_rows) else None
+        for p in policy_names
+    }
     checks_out = {
         "same_outputs": same_outputs,
         "hit_expected": all(r["hit_expected"] for r in all_rows),
@@ -352,6 +497,13 @@ def experiment(
         "evictions_by_policy": {
             p: max((r["cache_evictions"] for r in pressure_rows if r["policy"] == p), default=0)
             for p in policy_names
+        },
+        "shared_cancel_ok": shared_cancel_ok,
+        "shared_cancel_reused_prefix": shared_cancel_reused,
+        "logits_check_ok": all(v["ok"] for v in logits_check.values()),
+        "logits_relative_l2": {p: round(v["relative_l2"], 5) for p, v in logits_check.items()},
+        "cost_vs_lru_query_reuse": {
+            p: (round(v, 1) if v is not None else None) for p, v in cvl_query_reuse.items()
         },
         "free_pages_after_clear": all(c["free_pages_after_clear"] for c in checks.values()),
         "free_pages": {p: c["free_pages"] for p, c in checks.items()},
@@ -399,6 +551,9 @@ def report(path: str | Path, summary: dict, check: dict) -> bool:
         and check["within_max_reuse"]
         and check["domain_isolation_zero_hits"]
         and check.get("eviction_pressure_exercised", True)
+        and check.get("shared_cancel_ok", True)
+        and check.get("shared_cancel_reused_prefix", True)
+        and check.get("logits_check_ok", True)
         and check["free_pages_after_clear"]
         and check["runs"] == check["expected_runs"]
     )

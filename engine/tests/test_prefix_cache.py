@@ -294,3 +294,33 @@ def test_scheduler_fixed_chunked_reuses_prefix(tmp_path):
     assert sched.reserved == {}
     core.clear_prefix_cache()
     assert core.num_free_pages == core.num_total_pages == 32
+
+
+
+def test_tokenizer_version_included_in_cache_keys(tmp_path):
+    model = _model_dir(tmp_path)
+    (tmp_path / "tokenizer.json").write_text('{"version": 1}', encoding="utf8")
+
+    c1 = ModelCore(EngineConfig(str(model), page_size=4, num_pages=16, prefix_cache="lru"))
+    c1b = ModelCore(EngineConfig(str(model), page_size=4, num_pages=16, prefix_cache="lru"))
+    c2 = ModelCore(EngineConfig(
+        str(model), page_size=4, num_pages=16, prefix_cache="lru", tokenizer_version="tok-v2",
+    ))
+    assert c1.prefix_cache.cache_version == c1b.prefix_cache.cache_version
+    assert c1.prefix_cache.cache_version != c2.prefix_cache.cache_version
+
+    (tmp_path / "tokenizer.json").write_text('{"version": 2}', encoding="utf8")
+    c3 = ModelCore(EngineConfig(str(model), page_size=4, num_pages=16, prefix_cache="lru"))
+    assert c3.prefix_cache.cache_version != c1.prefix_cache.cache_version
+
+    # 同一 PrefixCache 中 tokenizer/cache 版本变化后，旧键不再命中
+    bm = BlockManager(8, 4)
+    cache = PrefixCache(bm, policy="lru", model_tag="m", cache_version="tok-v1")
+    page = bm.allocate()
+    page_tokens = [1, 2, 3, 4]
+    query = page_tokens + [5]
+    cache.publish("default", cache.root_key("default"), page_tokens, page)
+    bm.free(page)
+    assert cache.match(query, update=False)[2] == 4
+    cache.cache_version = "tok-v2"
+    assert cache.match(query, update=False)[2] == 0

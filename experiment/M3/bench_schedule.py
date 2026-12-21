@@ -75,6 +75,7 @@ def run_policy(
     policy_name: str,
     short_tokens: int = 32,
     inject_after: int = 4,
+    queue_policy: str = "fifo",
 ) -> dict:
     """按指定调度策略跑一条固定轨迹，返回逐轮统计与逐步记录。"""
     if policy_name not in POLICIES:
@@ -83,7 +84,7 @@ def run_policy(
     sched_kwargs = {k: v for k, v in config.items() if k != "schedule"}
     sched = Scheduler(
         core, max_batch_size=8, max_model_len=4096, stop_token_ids=set(),
-        schedule=config["schedule"], **sched_kwargs,
+        schedule=config["schedule"], queue_policy=queue_policy, **sched_kwargs,
     )
     clock = time.perf_counter
     if core.device.type == "cuda":
@@ -219,6 +220,7 @@ def experiment(
     policy_names: list[str] | tuple[str, ...] | None = None,
     short_tokens: int = 32,
     inject_after: int = 4,
+    queue_policy: str = "fifo",
 ) -> dict:
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -236,6 +238,7 @@ def experiment(
         batch=len(short_prompts), input_lengths=[len(p) for p in short_prompts],
         long_length=len(long_ids), short_tokens=short_tokens, inject_after=inject_after,
         rounds=rounds, policies={name: POLICIES[name] for name in names},
+        queue_policy=queue_policy,
         prefix_attention=core.config.prefix_attention,
         policy="engine scheduler only, greedy, fixed token budget, no EOS",
     )
@@ -251,7 +254,8 @@ def experiment(
     warm_inject = min(inject_after, max(1, warm_short - 1))
     print("开始预热，随后按轮换顺序执行", rounds * len(names), "组测量", flush=True)
     for name in names:
-        run_policy(core, short_prompts, long_ids, name, warm_short, warm_inject)
+        run_policy(core, short_prompts, long_ids, name, warm_short, warm_inject,
+                   queue_policy=queue_policy)
     assert core.num_free_pages == core.num_total_pages
 
     rows: list[dict] = []
@@ -260,7 +264,8 @@ def experiment(
             offset = repeat % len(names)
             order = names[offset:] + names[:offset]
             for name in order:
-                row = run_policy(core, short_prompts, long_ids, name, short_tokens, inject_after)
+                row = run_policy(core, short_prompts, long_ids, name, short_tokens,
+                                 inject_after, queue_policy=queue_policy)
                 row["repeat"] = repeat
                 fp.write(json.dumps(row, ensure_ascii=False) + "\n")
                 fp.flush()
@@ -307,6 +312,7 @@ def run_gpu(
     short_tokens: int,
     inject_after: int,
     prefix_attention: str = "padded",
+    queue_policy: str = "fifo",
 ) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("未检测到 CUDA，请使用魔搭 GPU 环境。仅验证流程可加 --smoke-test")
@@ -340,7 +346,7 @@ def run_gpu(
 
     return experiment(
         core, [prompt(i, 128) for i in range(4)], prompt(5, 2048), path,
-        rounds, policy_names, short_tokens, inject_after,
+        rounds, policy_names, short_tokens, inject_after, queue_policy=queue_policy,
     )
 
 
@@ -351,6 +357,7 @@ def smoke_test(
     short_tokens: int,
     inject_after: int,
     prefix_attention: str = "padded",
+    queue_policy: str = "fifo",
 ) -> dict:
     """离线跑同样的调度、页账和结果写入流程，使用小型随机权重。"""
     from safetensors.torch import save_file
@@ -368,7 +375,7 @@ def smoke_test(
         core = ModelCore(EngineConfig(tmp, prefix_attention=prefix_attention))
     return experiment(
         core, [[i] * 128 for i in range(4)], [5] * 2048, path,
-        rounds, policy_names, short_tokens, inject_after,
+        rounds, policy_names, short_tokens, inject_after, queue_policy=queue_policy,
     )
 
 
@@ -450,6 +457,8 @@ def main() -> None:
                     help="短请求各生成多少 token 后注入长请求")
     ap.add_argument("--prefix-attn", default="padded", choices=["padded", "split"],
                     help="分块 prefill 的前缀 attention 实现")
+    ap.add_argument("--queue-policy", default="fifo", choices=["fifo", "shortest"],
+                    help="等待队列策略：FIFO 或最短剩余输入优先")
     args = ap.parse_args()
 
     if args.rounds < 3:
@@ -489,6 +498,7 @@ def main() -> None:
             short_tokens=args.short_tokens,
             inject_after=args.inject_after,
             prefix_attention=args.prefix_attn,
+            queue_policy=args.queue_policy,
         )
         (path / "versions.json").write_text(
             json.dumps(versions, indent=2, ensure_ascii=False), encoding="utf8"
@@ -496,12 +506,12 @@ def main() -> None:
         if args.smoke_test:
             summary = smoke_test(
                 path, args.rounds, names, args.short_tokens, args.inject_after,
-                args.prefix_attn,
+                args.prefix_attn, args.queue_policy,
             )
         else:
             summary = run_gpu(
                 args.model, path, args.rounds, names, args.short_tokens, args.inject_after,
-                args.prefix_attn,
+                args.prefix_attn, args.queue_policy,
             )
         ok = report(path, summary, args.rounds, names, args.short_tokens, args.inject_after)
     except (Exception, KeyboardInterrupt):

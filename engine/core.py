@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import torch
 
@@ -21,6 +22,27 @@ from .cache import BlockManager, KVCache, SequenceKV
 from .config import EngineConfig
 from .models import Qwen3ForCausalLM
 from .prefix_cache import PrefixCache
+
+
+def _tokenizer_fingerprint(model_path: str, explicit: str | None = None) -> str:
+    if explicit:
+        return explicit
+    root = Path(model_path)
+    patterns = (
+        "tokenizer*", "vocab.json", "merges.txt", "special_tokens_map.json",
+        "added_tokens.json", "qwen.tiktoken",
+    )
+    files = sorted({
+        f for pattern in patterns for f in root.glob(pattern) if f.is_file()
+    })
+    if not files:
+        return "tokenizer-unknown"
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(f.read_bytes())
+    return h.hexdigest()[:16]
 
 
 class ModelCore:
@@ -53,7 +75,10 @@ class ModelCore:
                 json.dumps(cfg, sort_keys=True, ensure_ascii=False).encode("utf-8")
             ).hexdigest()[:16]
             dtype_tag = str(config.dtype).replace("torch.", "")
-            cache_version = f"{dtype_tag}-p{config.page_size}-v1"
+            tokenizer_tag = _tokenizer_fingerprint(
+                config.model_path, getattr(config, "tokenizer_version", None)
+            )
+            cache_version = f"{tokenizer_tag}-{dtype_tag}-p{config.page_size}-v1"
             page_bytes = (
                 2 * cfg["num_hidden_layers"] * config.page_size
                 * cfg["num_key_value_heads"]

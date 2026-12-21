@@ -18,6 +18,7 @@ class EngineConfig:
     backend: str = "torch"  # torch | flashinfer | flashkernels
     kv_cache_dtype: str = "bf16"  # bf16 | fp8_e4m3fn
     cuda_graph: str = "off"  # off | decode
+    tokenizer_version: str | None = None  # 前缀缓存 tokenizer 指纹（默认从模型目录文件摘要）
 
     @property
     def kv_capacity_tokens(self) -> int:
