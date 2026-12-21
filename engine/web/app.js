@@ -78,7 +78,8 @@
     const cache = m.prefix_cache;
     const cacheText = cache ? cache.policy : "off";
     $("#subtitle").textContent =
-      `模型 ${engine.model || "-"} · schedule=${budget.schedule || "-"} · ` +
+      `模型 ${engine.model || "-"} · profile=${engine.profile || "-"} · ` +
+      `schedule=${budget.schedule || "-"} · ` +
       `chunk=${budget.chunk_cap ?? "-"}/budget=${budget.prefill_budget ?? "-"} · ` +
       `prefix_cache=${cacheText} · attention=${engine.prefix_attention || "-"}`;
   }

@@ -16,12 +16,10 @@ NUM_PAGES="${NUM_PAGES:-256}"
 PAGE_SIZE="${PAGE_SIZE:-256}"
 MAX_BATCH_SIZE="${MAX_BATCH_SIZE:-8}"
 
-echo "LlmGo WebUI: http://127.0.0.1:${PORT}/  model=${MODEL}"
-echo "配置: schedule=${SCHEDULE:-fixed} chunk_cap=512 prefill_budget=512 prefix_cache=${PREFIX_CACHE:-lru}"
+PROFILE="${PROFILE:-optimized}"
+echo "LlmGo ${PROFILE^^} WebUI: http://127.0.0.1:${PORT}/  model=${MODEL}"
 
 exec python -m engine.server \
   --model "$MODEL" --device "$DEVICE" --dtype "$DTYPE" \
   --num-pages "$NUM_PAGES" --page-size "$PAGE_SIZE" --max-batch-size "$MAX_BATCH_SIZE" \
-  --schedule "${SCHEDULE:-fixed}" --step-cap 2048 --chunk-cap 512 --prefill-budget 512 \
-  --prefix-cache "${PREFIX_CACHE:-lru}" --prefix-attention padded \
-  --host "$HOST" --port "$PORT"
+  --profile "$PROFILE" --host "$HOST" --port "$PORT"

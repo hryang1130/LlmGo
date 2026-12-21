@@ -15,6 +15,7 @@
 | M3 | `M3/bench_schedule.py` | 用调度器对照 naive / 固定预算 / 自适应预算下的短请求 ITL 与长请求 TTFT |
 | M4 | `M4/bench_interference.py` | 比较整段与分块长输入对活跃 Decode 的影响 |
 | M4 | `M4/diag_chunk_prefill.py` | 拆分 gather、mask SDPA 与 lm_head 耗时，定位分块 prefill 瓶颈 |
+| M5 | `M5/compare_engines.py` | 最终对比 baseline vs optimized：突发干扰、前缀缓存、容量抢占、HTTP 压测 |
 | M4 | `M4/bench_prefix_cache.py` | 多轮前缀缓存对照：无共享、公共系统提示、4 轮会话、前缀修改与隔离域 |
 
 所有 Python 脚本都从仓库根目录以模块方式运行，以便直接复用 `engine` 包：
@@ -27,6 +28,7 @@ python -m experiment.M1.bench --num-requests 32 --concurrency 8 \
 python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-0.6B
 python -m experiment.M3.bench_schedule --model models/Qwen3-0.6B
 python -m experiment.M4.bench_prefix_cache --model models/Qwen3-0.6B
+python -m experiment.M5.compare_engines --model models/Qwen3-0.6B
 ```
 
 M4 实验模块由根目录的 `python run.py` 调用（离线流程自检加 `--smoke-test`），

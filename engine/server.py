@@ -28,6 +28,7 @@ import torch
 from .backends import BackendUnavailable
 from .config import EngineConfig
 from .core import ModelCore
+from .profiles import PROFILES, resolve_profile
 from .scheduler import Scheduler
 from .web_bench import run_bench
 
@@ -70,10 +71,12 @@ class ExecutorServer:
         host: str = "0.0.0.0",
         port: int = 8081,
         stop_strings: tuple[str, ...] = (),
+        profile: str = "custom",
     ) -> None:
         self.core = core
         self.sched = sched
         self.model_name = model_name
+        self.profile = profile
         self.host = host
         self.port = port
         self.stop_strings = stop_strings
@@ -170,6 +173,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({
                 "status": "ok", "upstream": "engine", "kv": s["kv"],
                 "queue": s["queue"], "model": self.app.model_name,
+                "profile": self.app.profile,
                 "budget": s["budget"], "prefix_cache": s["prefix_cache"],
                 "prefix_attention": self.app.core.config.prefix_attention,
                 "backend": self.app.core.config.backend,
@@ -184,6 +188,7 @@ class _Handler(BaseHTTPRequestHandler):
             summary = self.app.sched.summary()
             summary["engine"] = {
                 "model": self.app.model_name,
+                "profile": self.app.profile,
                 "prefix_attention": self.app.core.config.prefix_attention,
                 "backend": self.app.core.config.backend,
                 "kv_cache_dtype": self.app.core.config.kv_cache_dtype,
@@ -384,34 +389,51 @@ def main() -> None:
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--max-batch-size", type=int, default=8)
     ap.add_argument("--reserve-pages", type=int, default=1)
-    # 默认使用实测最优配置：fixed512 分块调度 + LRU 前缀缓存 + padded 前缀 attention。
-    # 需要 M1 基线时显式传 --schedule naive --prefix-cache off。
-    ap.add_argument("--schedule", default="fixed", choices=["naive", "fixed", "adaptive"])
-    ap.add_argument("--step-cap", type=int, default=2048)
-    ap.add_argument("--chunk-cap", type=int, default=512)
-    ap.add_argument("--prefill-budget", type=int, default=512)
+    # 默认 optimized（fixed512 分块调度 + LRU 前缀缓存 + padded attention）；
+    # --profile baseline 切换到 M1 基线（naive + 无前缀缓存）。
+    ap.add_argument("--profile", default="optimized", choices=sorted(PROFILES))
+    ap.add_argument("--schedule", default=None, choices=["naive", "fixed", "adaptive"])
+    ap.add_argument("--step-cap", type=int, default=None)
+    ap.add_argument("--chunk-cap", type=int, default=None)
+    ap.add_argument("--prefill-budget", type=int, default=None)
     ap.add_argument("--itl-target", type=float, default=0.05)
     ap.add_argument("--itl-window", type=float, default=0.5)
     ap.add_argument("--itl-min-samples", type=int, default=32)
-    ap.add_argument("--prefix-attention", default="padded", choices=["padded", "split"])
-    ap.add_argument("--prefix-cache", default="lru",
+    ap.add_argument("--prefix-attention", default=None, choices=["padded", "split"])
+    ap.add_argument("--prefix-cache", default=None,
                     choices=["off", "lru", "fifo", "cost"])
-    ap.add_argument("--backend", default="torch",
+    ap.add_argument("--backend", default=None,
                     choices=["torch", "flashinfer", "flashkernels"])
-    ap.add_argument("--kv-cache-dtype", default="bf16",
+    ap.add_argument("--kv-cache-dtype", default=None,
                     choices=["bf16", "fp8_e4m3fn"])
-    ap.add_argument("--cuda-graph", default="off", choices=["off", "decode"])
+    ap.add_argument("--cuda-graph", default=None, choices=["off", "decode"])
+    ap.add_argument("--queue-policy", default=None, choices=["fifo", "shortest"])
+    ap.add_argument("--max-preemptions", type=int, default=None)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
 
+    settings = resolve_profile(args.profile, {
+        "schedule": args.schedule,
+        "step_cap": args.step_cap,
+        "chunk_cap": args.chunk_cap,
+        "prefill_budget": args.prefill_budget,
+        "prefix_attention": args.prefix_attention,
+        "prefix_cache": args.prefix_cache,
+        "backend": args.backend,
+        "kv_cache_dtype": args.kv_cache_dtype,
+        "cuda_graph": args.cuda_graph,
+        "queue_policy": args.queue_policy,
+        "max_preemptions": args.max_preemptions,
+    })
     cfg = EngineConfig(model_path=args.model, device=args.device, dtype=_DTYPE[args.dtype],
                        page_size=args.page_size, num_pages=args.num_pages,
                        max_model_len=args.max_model_len,
-                       prefix_attention=args.prefix_attention,
-                       prefix_cache=args.prefix_cache,
-                       backend=args.backend, kv_cache_dtype=args.kv_cache_dtype,
-                       cuda_graph=args.cuda_graph)
+                       prefix_attention=settings["prefix_attention"],
+                       prefix_cache=settings["prefix_cache"],
+                       backend=settings["backend"],
+                       kv_cache_dtype=settings["kv_cache_dtype"],
+                       cuda_graph=settings["cuda_graph"])
     try:
         core = ModelCore(cfg)
     except BackendUnavailable as exc:
@@ -427,21 +449,26 @@ def main() -> None:
         core, max_batch_size=args.max_batch_size,
         reserve_pages=args.reserve_pages,
         max_model_len=args.max_model_len, stop_token_ids=stop_ids,
-        schedule=args.schedule, step_cap=args.step_cap, chunk_cap=args.chunk_cap,
-        prefill_budget=args.prefill_budget, itl_target=args.itl_target,
-        itl_window=args.itl_window, itl_min_samples=args.itl_min_samples,
+        schedule=settings["schedule"], step_cap=settings["step_cap"],
+        chunk_cap=settings["chunk_cap"], prefill_budget=settings["prefill_budget"],
+        itl_target=args.itl_target, itl_window=args.itl_window,
+        itl_min_samples=args.itl_min_samples, queue_policy=settings["queue_policy"],
+        max_preemptions=settings["max_preemptions"],
     )
     app = ExecutorServer(core, sched, model_name=args.model_name,
-                         host=args.host, port=args.port)
+                         host=args.host, port=args.port, profile=args.profile)
 
     app._httpd = _EngineHTTPServer((args.host, args.port), app)
     threading.Thread(target=sched.run, args=(app._stop,), daemon=True).start()
     print(f"[engine] listening on http://{args.host}:{args.port}  "
-          f"model={args.model} pages={args.num_pages}x{args.page_size} "
-          f"batch<={args.max_batch_size} schedule={args.schedule} "
-          f"prefix_attn={args.prefix_attention} prefix_cache={args.prefix_cache} "
-          f"backend={args.backend} kv_cache_dtype={args.kv_cache_dtype} "
-          f"cuda_graph={args.cuda_graph}", flush=True)
+          f"model={args.model} profile={args.profile} "
+          f"pages={args.num_pages}x{args.page_size} "
+          f"batch<={args.max_batch_size} schedule={settings['schedule']} "
+          f"prefix_attn={settings['prefix_attention']} "
+          f"prefix_cache={settings['prefix_cache']} "
+          f"queue_policy={settings['queue_policy']} "
+          f"backend={settings['backend']} kv_cache_dtype={settings['kv_cache_dtype']} "
+          f"cuda_graph={settings['cuda_graph']}", flush=True)
     try:
         app._httpd.serve_forever()
     except KeyboardInterrupt:
