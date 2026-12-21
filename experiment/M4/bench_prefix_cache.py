@@ -55,7 +55,7 @@ def _make_streams(core: ModelCore, smoke: bool, total_len: int) -> dict[str, lis
     vocab = core.model.cfg["vocab_size"]
     names = [
         "sys", "noA", "noB", "tailA", "tailB", "sec0", "sec1", "sec2", "sec3",
-        "segA", "segB", "domain",
+        "segA", "segB", "domain", *[f"p{i}" for i in range(24)],
     ]
     streams: dict[str, list[int]] = {}
     tokenizer = None
@@ -145,6 +145,22 @@ def build_cases(streams: dict[str, list[int]], page_size: int, vocab: int) -> li
             {"prompt": dom_prompt, "domain": "tenant-a", "expected": 3 * P},
         ],
     })
+
+    # 容量压力：24 条请求超过 64 页容量；每 3 条中 2 条共享 3P 系统提示、1 条为 7P
+    # 独立长输入（不 pin 系统页），使 FIFO 容易淘汰最老的系统页，而 LRU/cost 因
+    # 最近使用/高命中更可能保留。命中数依赖策略，不设固定 expected。
+    pressure = []
+    for i in range(24):
+        tail = _seg(streams[f"p{i}"], 4 * P)
+        if i % 3 == 2:
+            prompt = _seg(streams[f"p{i}"], 7 * P)
+        else:
+            prompt = sys + tail
+        pressure.append({
+            "prompt": prompt, "domain": "pressure",
+            "expected": 0 if i == 0 else None,
+        })
+    cases.append({"name": "eviction_pressure", "requests": pressure})
     return cases
 
 
@@ -188,13 +204,14 @@ def run_policy(
                 core.clear_prefix_cache()
             for turn, req in enumerate(case["requests"]):
                 row = run_request(core, req["prompt"], req["domain"])
-                expected = req["expected"] if policy != "off" else 0
+                expected = 0 if policy == "off" else req["expected"]
                 max_reuse = ((len(req["prompt"]) - 1) // page_size) * page_size
+                hit_ok = True if expected is None else (row["prefix_tokens"] == expected)
                 row.update(
                     policy=policy, repeat=repeat, case=case["name"], turn=turn,
                     expected_prefix_tokens=expected,
                     max_reusable_tokens=max_reuse,
-                    hit_expected=(row["prefix_tokens"] == expected),
+                    hit_expected=hit_ok,
                     within_max_reuse=(row["prefix_tokens"] <= max_reuse),
                     domain=req["domain"],
                 )
@@ -264,6 +281,7 @@ def experiment(
     for p in policy_names:
         policy_rows = [r for r in all_rows if r["policy"] == p]
         cases_summary: dict = {}
+        case_totals: dict = {}
         totals = {"prompt_tokens": 0, "prefix_tokens": 0, "recompute_tokens": 0}
         for case in [c["name"] for c in cases]:
             crows = [r for r in policy_rows if r["case"] == case]
@@ -286,12 +304,20 @@ def experiment(
                 totals["prompt_tokens"] += sum(r["prompt_tokens"] for r in tr)
                 totals["prefix_tokens"] += sum(r["prefix_tokens"] for r in tr)
                 totals["recompute_tokens"] += sum(r["recompute_tokens"] for r in tr)
+            cp = sum(r["prompt_tokens"] for r in crows)
+            cx = sum(r["prefix_tokens"] for r in crows)
+            case_totals[case] = {
+                "prompt_tokens": cp,
+                "prefix_tokens": cx,
+                "reuse_ratio": cx / cp if cp else 0.0,
+            }
         stats = {
             "reuse_ratio": (totals["prefix_tokens"] / totals["prompt_tokens"]
                             if totals["prompt_tokens"] else 0.0),
             "total_prompt_tokens": totals["prompt_tokens"],
             "total_prefix_tokens": totals["prefix_tokens"],
             "total_recompute_tokens": totals["recompute_tokens"],
+            "cases": case_totals,
             "cache_stats": (
                 cores[p].prefix_cache.summary()
                 if cores[p].prefix_cache is not None else None
@@ -308,6 +334,11 @@ def experiment(
         tuple(r["output_ids"]) == off_outputs.get((r["repeat"], r["case"], r["turn"]))
         for r in all_rows
     )
+    pressure_rows = [r for r in all_rows if r["case"] == "eviction_pressure"]
+    eviction_ok = all(
+        any(r["policy"] == p and r["cache_evictions"] > 0 for r in pressure_rows)
+        for p in policy_names if p != "off"
+    )
     checks_out = {
         "same_outputs": same_outputs,
         "hit_expected": all(r["hit_expected"] for r in all_rows),
@@ -317,6 +348,11 @@ def experiment(
             if r["case"] == "domain_isolation" and r["turn"] in (0, 1)
             and r["policy"] != "off"
         ),
+        "eviction_pressure_exercised": eviction_ok,
+        "evictions_by_policy": {
+            p: max((r["cache_evictions"] for r in pressure_rows if r["policy"] == p), default=0)
+            for p in policy_names
+        },
         "free_pages_after_clear": all(c["free_pages_after_clear"] for c in checks.values()),
         "free_pages": {p: c["free_pages"] for p, c in checks.items()},
         "total_pages": {p: c["total_pages"] for p, c in checks.items()},
@@ -355,22 +391,26 @@ def report(path: str | Path, summary: dict, check: dict) -> bool:
                     print(
                         f"{policy:>7} {case:<16} {t['turn']:>3} {t['prompt_tokens']:>9} "
                         f"{t['prefix_tokens_median']:>9.1f} {t['recompute_tokens_median']:>10.1f} "
-                        f"{t['ttft_ms_median']:>9.2f} {t['expected_prefix_tokens']:>9}"
+                        f"{t['ttft_ms_median']:>9.2f} {str(t['expected_prefix_tokens']):>9}"
                     )
     ok = (
         check["same_outputs"]
         and check["hit_expected"]
         and check["within_max_reuse"]
         and check["domain_isolation_zero_hits"]
+        and check.get("eviction_pressure_exercised", True)
         and check["free_pages_after_clear"]
         and check["runs"] == check["expected_runs"]
     )
     if ok:
         for policy, data in summary["policies"].items():
             s = data["stats"]
+            pressure = s.get("cases", {}).get("eviction_pressure", {})
             print(
                 f"policy={policy} 复用比例={s['reuse_ratio']:.1%} "
-                f"总复用token={s['total_prefix_tokens']} 总重算token={s['total_recompute_tokens']}"
+                f"总复用token={s['total_prefix_tokens']} 总重算token={s['total_recompute_tokens']} "
+                f"淘汰={check.get('evictions_by_policy', {}).get(policy, 0)} "
+                f"eviction_pressure复用比例={pressure.get('reuse_ratio', 0.0):.1%}"
             )
     else:
         print("REVIEW_REQUIRED · 请检查 check.json 与 summary.json")
