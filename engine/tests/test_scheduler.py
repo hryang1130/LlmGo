@@ -396,3 +396,12 @@ def test_fixed_budget_config_validation():
         Scheduler(core, schedule="fixed", prefill_budget=64)
     with pytest.raises(ValueError):
         Scheduler(core, schedule="fixed", chunk_cap=0)
+
+
+def test_naive_decode_stats_reports_tokens():
+    core = FakeCore(num_pages=8, page_size=4)
+    sched = Scheduler(core, max_batch_size=2)
+    sched.submit("a", prompt_ids=[1, 2, 3, 4], max_tokens=2)
+    sched.step()  # prefill
+    st = sched.step()  # decode 1 token
+    assert st.decode == 1 and st.decode_tokens == 1

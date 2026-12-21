@@ -222,7 +222,7 @@ class Scheduler:
         n = self._decode(now)
         if n:
             self.steps_decode += 1
-        return StepStats(decode=n, free_pages=self.core.num_free_pages)
+        return StepStats(decode=n, decode_tokens=n, free_pages=self.core.num_free_pages)
 
     def _prefill(self, req: Request, now: float) -> None:
         seq = self.core.new_seq()
