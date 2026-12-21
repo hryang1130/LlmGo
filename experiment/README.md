@@ -12,7 +12,7 @@
 | M1 | `M1/check_batch.py` | 验证批量 decode 与逐条 decode 一致且页账归零 |
 | M1 | `M1/bench.py` | 对执行器发并发流式请求并统计 TTFT/ITL/goodput |
 | M2 | — | 预留 Decode 融合 kernel 与 paged attention 验收脚本 |
-| M3 | — | 预留混合调度与 chunked prefill 实验脚本 |
+| M3 | `M3/bench_schedule.py` | 用调度器对照 naive / 固定预算 / 自适应预算下的短请求 ITL 与长请求 TTFT |
 | M4 | `M4/bench_interference.py` | 比较整段与分块长输入对活跃 Decode 的影响 |
 | M4 | `M4/diag_chunk_prefill.py` | 拆分 gather、mask SDPA 与 lm_head 耗时，定位分块 prefill 瓶颈 |
 
@@ -24,6 +24,7 @@ python -m experiment.M1.check_batch --model models/Qwen3-0.6B --steps 8
 python -m experiment.M1.bench --num-requests 32 --concurrency 8 \
   --prompt-lens 64,256,768 --max-tokens 64
 python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-0.6B
+python -m experiment.M3.bench_schedule --model models/Qwen3-0.6B
 ```
 
 M4 实验模块由根目录的 `python run.py` 调用（离线流程自检加 `--smoke-test`），
