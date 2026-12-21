@@ -1,0 +1,27 @@
+{
+  "same_outputs": true,
+  "hit_expected": true,
+  "within_max_reuse": true,
+  "domain_isolation_zero_hits": true,
+  "free_pages_after_clear": true,
+  "free_pages": {
+    "off": 64,
+    "lru": 64,
+    "fifo": 64,
+    "cost": 64
+  },
+  "total_pages": {
+    "off": 64,
+    "lru": 64,
+    "fifo": 64,
+    "cost": 64
+  },
+  "runs": 156,
+  "expected_runs": 156,
+  "policy_names": [
+    "off",
+    "lru",
+    "fifo",
+    "cost"
+  ]
+}

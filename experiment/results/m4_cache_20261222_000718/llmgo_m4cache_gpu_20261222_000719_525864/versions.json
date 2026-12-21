@@ -1,0 +1,19 @@
+{
+  "torch": "2.13.0+cu130",
+  "modelscope": "1.40.1",
+  "safetensors": "0.8.0",
+  "transformers": "5.16.1",
+  "mode": "gpu",
+  "device": "NVIDIA A10",
+  "python": "3.12.13",
+  "model": "/mnt/workspace/model",
+  "page_size": 256,
+  "rounds": 3,
+  "policies": [
+    "off",
+    "lru",
+    "fifo",
+    "cost"
+  ],
+  "script_sha256": "9e522fc185a35da58ca1a49174ffcb477dbd396fb0c0af7d1515c802718c11c5"
+}
