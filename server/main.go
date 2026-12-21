@@ -169,6 +169,9 @@ func chatCompletions(cfg Config) gin.HandlerFunc {
 			return
 		}
 		upReq.Header.Set("Content-Type", "application/json")
+		if domain := c.GetHeader("X-Cache-Domain"); domain != "" {
+			upReq.Header.Set("X-Cache-Domain", domain)
+		}
 
 		resp, err := client.Do(upReq)
 		if err != nil {
@@ -223,11 +226,31 @@ func genericProxy(cfg Config, path string) gin.HandlerFunc {
 	}
 }
 
+// transparentProxy 原样透传路径，用于把执行器内置 WebUI / 静态资源 / 压测 API 暴露到网关端口。
+func transparentProxy(cfg Config) gin.HandlerFunc {
+	target, err := url.Parse(cfg.UpstreamURL)
+	if err != nil {
+		log.Fatalf("ENGINE_URL 无效: %v", err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	return func(c *gin.Context) {
+		proxy.ServeHTTP(c.Writer, c.Request)
+	}
+}
+
 func main() {
 	cfg := loadConfig()
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery(), loggerMiddleware(), corsMiddleware())
+
+	ui := transparentProxy(cfg)
+	r.GET("/", ui)
+	r.GET("/index.html", ui)
+	r.GET("/static/*filepath", ui)
+	r.GET("/metrics", ui)
+	r.POST("/api/bench", ui)
+	r.POST("/api/cache/clear", ui)
 
 	r.GET("/healthz", healthz(cfg))
 	r.GET("/v1/models", genericProxy(cfg, "/v1/models"))

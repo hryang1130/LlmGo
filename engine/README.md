@@ -41,12 +41,13 @@ M0 修复记录：物理槽分配曾在每层 attention 内执行，28 层使 `n
 ## 运行
 
 ```bash
-# 单机起服务（CUDA 机器，torch 2.8）
+# 单机起服务（默认即实测最佳配置：fixed512 分块调度 + LRU 前缀缓存 + padded 前缀 attention）
+# 浏览器打开 http://127.0.0.1:8081/ 使用内置 WebUI（对话 / 压测 / 实时指标）
 python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
     --num-pages 256 --page-size 256 --max-batch-size 8 --port 8081
-# 固定/自适应预算调度（默认 naive 保留 M1 基线）
+# 需要 M1 基线时显式切回 naive + 关闭前缀缓存
 python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
-    --schedule fixed --step-cap 2048 --chunk-cap 512 --prefill-budget 512
+    --schedule naive --prefix-cache off
 # 分块前缀 attention 可选 padded（默认）或 split；诊断/调度实验同样支持 --prefix-attn
 python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
     --schedule fixed --chunk-cap 512 --prefix-attention split

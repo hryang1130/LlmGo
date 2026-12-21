@@ -21,14 +21,23 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import torch
 
 from .config import EngineConfig
 from .core import ModelCore
 from .scheduler import Scheduler
+from .web_bench import run_bench
 
 _DTYPE = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}
+_WEB_DIR = Path(__file__).resolve().parent / "web"
+_STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
+    "/static/style.css": ("style.css", "text/css; charset=utf-8"),
+}
 
 
 class IncrementalDecoder:
@@ -70,6 +79,7 @@ class ExecutorServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._httpd: ThreadingHTTPServer | None = None
+        self.bench_lock = threading.Lock()
 
     # ---- 生命周期 ----
     def start(self, background: bool = True) -> None:
@@ -134,24 +144,79 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return None
 
+    def _static(self, filename: str, content_type: str) -> None:
+        file = _WEB_DIR / filename
+        try:
+            data = file.read_bytes()
+        except OSError:
+            self._json({"error": f"missing web asset: {filename}"}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
     # ---- 路由 ----
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
+        if path in _STATIC:
+            self._static(*_STATIC[path])
+            return
         if path in ("/healthz", "/health"):  # /health 供 Go 网关的 healthz 探测复用
             s = self.app.sched.summary()
-            self._json({"status": "ok", "upstream": "engine", "kv": s["kv"],
-                        "queue": s["queue"], "model": self.app.model_name})
+            self._json({
+                "status": "ok", "upstream": "engine", "kv": s["kv"],
+                "queue": s["queue"], "model": self.app.model_name,
+                "budget": s["budget"], "prefix_cache": s["prefix_cache"],
+                "prefix_attention": self.app.core.config.prefix_attention,
+            })
         elif path == "/v1/models":
             self._json({"object": "list", "data": [{
                 "id": self.app.model_name, "object": "model", "owned_by": "llmgo-engine",
             }]})
         elif path == "/metrics":
-            self._json(self.app.sched.summary())
+            summary = self.app.sched.summary()
+            summary["engine"] = {
+                "model": self.app.model_name,
+                "prefix_attention": self.app.core.config.prefix_attention,
+            }
+            self._json(summary)
+        elif path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
         else:
             self._json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?")[0]
+        if path == "/api/bench":
+            body = self._read_json()
+            if body is None:
+                self._json({"error": "invalid json"}, 400)
+                return
+            if not self.app.bench_lock.acquire(blocking=False):
+                self._json({"error": "benchmark already running"}, 409)
+                return
+            try:
+                result = run_bench(self.app.port, body)
+                self._json(result)
+            except Exception as exc:  # noqa: BLE001
+                self._json({"error": f"benchmark failed: {exc}"}, 500)
+            finally:
+                self.app.bench_lock.release()
+            return
+        if path == "/api/cache/clear":
+            try:
+                cleared = self.app.core.clear_prefix_cache()
+            except Exception as exc:  # noqa: BLE001
+                self._json({"error": str(exc)}, 400)
+                return
+            s = self.app.sched.summary()
+            self._json({"cleared_pages": cleared, "kv": s["kv"],
+                        "prefix_cache": s["prefix_cache"]})
+            return
         if path not in ("/v1/chat/completions", "/v1/completions"):
             self._json({"error": "not found"}, 404)
             return
@@ -310,7 +375,9 @@ def main() -> None:
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--max-batch-size", type=int, default=8)
     ap.add_argument("--reserve-pages", type=int, default=1)
-    ap.add_argument("--schedule", default="naive", choices=["naive", "fixed", "adaptive"])
+    # 默认使用实测最优配置：fixed512 分块调度 + LRU 前缀缓存 + padded 前缀 attention。
+    # 需要 M1 基线时显式传 --schedule naive --prefix-cache off。
+    ap.add_argument("--schedule", default="fixed", choices=["naive", "fixed", "adaptive"])
     ap.add_argument("--step-cap", type=int, default=2048)
     ap.add_argument("--chunk-cap", type=int, default=512)
     ap.add_argument("--prefill-budget", type=int, default=512)
@@ -318,7 +385,7 @@ def main() -> None:
     ap.add_argument("--itl-window", type=float, default=0.5)
     ap.add_argument("--itl-min-samples", type=int, default=32)
     ap.add_argument("--prefix-attention", default="padded", choices=["padded", "split"])
-    ap.add_argument("--prefix-cache", default="off",
+    ap.add_argument("--prefix-cache", default="lru",
                     choices=["off", "lru", "fifo", "cost"])
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)

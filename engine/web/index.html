@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LlmGo 推理性能控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">L</span>
+      <div>
+        <h1>LlmGo 推理性能控制台</h1>
+        <p class="subtitle" id="subtitle">加载中…</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="status-pill" id="status-pill" data-state="unknown">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">连接中</span>
+      </span>
+      <button class="btn ghost" id="theme-toggle" type="button" title="切换明暗主题">主题</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="功能页签">
+    <button class="tab active" role="tab" data-tab="chat" aria-selected="true" type="button">对话测试</button>
+    <button class="tab" role="tab" data-tab="bench" aria-selected="false" type="button">压测 Benchmark</button>
+    <button class="tab" role="tab" data-tab="metrics" aria-selected="false" type="button">实时指标</button>
+  </nav>
+
+  <main>
+    <section class="panel active" id="panel-chat" role="tabpanel">
+      <div class="panel-head">
+        <div>
+          <h2>对话测试</h2>
+          <p class="muted">直连执行器 /v1/chat/completions，流式显示并统计 TTFT / ITL / tokens/s。</p>
+        </div>
+        <div class="chat-stats" aria-live="polite">
+          <div class="mini-stat"><span>TTFT</span><strong id="chat-ttft">-</strong></div>
+          <div class="mini-stat"><span>tokens</span><strong id="chat-tokens">-</strong></div>
+          <div class="mini-stat"><span>tok/s</span><strong id="chat-tps">-</strong></div>
+          <div class="mini-stat"><span>平均 ITL</span><strong id="chat-itl">-</strong></div>
+        </div>
+      </div>
+      <div class="chat-log" id="chat-log" aria-live="polite">
+        <p class="empty-hint" id="chat-empty">输入一条消息开始测试。可在下方设置推理域名（前缀缓存隔离域）。</p>
+      </div>
+      <form class="chat-form" id="chat-form">
+        <label class="field grow">
+          <span>消息</span>
+          <textarea id="chat-prompt" rows="2" placeholder="例如：用一句话解释 KV cache 的作用。" required></textarea>
+        </label>
+        <div class="form-row">
+          <label class="field">
+            <span>max_tokens</span>
+            <input id="chat-max-tokens" type="number" min="1" max="4096" value="128">
+          </label>
+          <label class="field">
+            <span>temperature</span>
+            <input id="chat-temperature" type="number" min="0" max="2" step="0.1" value="0">
+          </label>
+          <label class="field">
+            <span>缓存域 X-Cache-Domain</span>
+            <input id="chat-domain" type="text" value="default">
+          </label>
+          <button class="btn primary" id="chat-send" type="submit">发送</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="panel" id="panel-bench" role="tabpanel" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>服务端压测</h2>
+          <p class="muted">由执行器进程内并发回环请求 /v1/completions，避免浏览器计时和连接限制干扰。</p>
+        </div>
+        <div class="bench-actions">
+          <button class="btn primary" id="bench-run" type="button">开始压测</button>
+          <button class="btn ghost" id="bench-download" type="button" disabled>下载 JSON</button>
+        </div>
+      </div>
+      <form class="grid-form" id="bench-form">
+        <label class="field">
+          <span>请求数</span>
+          <input id="bench-requests" type="number" min="1" max="512" value="32">
+        </label>
+        <label class="field">
+          <span>并发度</span>
+          <input id="bench-concurrency" type="number" min="1" max="64" value="8">
+        </label>
+        <label class="field">
+          <span>prompt 长度（近似 token，逗号分隔）</span>
+          <input id="bench-lens" type="text" value="64,256,768">
+        </label>
+        <label class="field">
+          <span>max_tokens</span>
+          <input id="bench-max-tokens" type="number" min="1" max="4096" value="64">
+        </label>
+        <label class="field">
+          <span>temperature</span>
+          <input id="bench-temperature" type="number" min="0" max="2" step="0.1" value="0">
+        </label>
+        <label class="field">
+          <span>TTFT SLO (ms)</span>
+          <input id="bench-ttft-slo" type="number" min="1" value="500">
+        </label>
+        <label class="field">
+          <span>ITL SLO (ms)</span>
+          <input id="bench-itl-slo" type="number" min="1" value="50">
+        </label>
+        <label class="field">
+          <span>缓存域 X-Cache-Domain</span>
+          <input id="bench-domain" type="text" value="default">
+        </label>
+      </form>
+      <p class="status-line" id="bench-status" aria-live="polite"></p>
+      <div id="bench-result" hidden>
+        <h3>摘要</h3>
+        <div class="stat-grid" id="bench-stats"></div>
+        <div class="chart-card">
+          <div class="chart-head">
+            <div>
+              <h3>延迟分位数（ms）</h3>
+              <p class="muted">同一指标单系列；数值同时列在下方表格中。</p>
+            </div>
+          </div>
+          <div class="bar-chart" id="bench-bars" role="img" aria-label="压测延迟分位数条形图"></div>
+          <details>
+            <summary>查看数值表</summary>
+            <table class="data-table" id="bench-latency-table"></table>
+          </details>
+        </div>
+        <h3>逐请求记录</h3>
+        <div class="table-wrap">
+          <table class="data-table" id="bench-records"></table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-metrics" role="tabpanel" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>实时指标</h2>
+          <p class="muted">每秒轮询执行器 /metrics；展示队列、KV 页账、前缀缓存与延迟分位数。</p>
+        </div>
+        <div class="bench-actions">
+          <button class="btn ghost" id="cache-clear" type="button">清空前缀缓存</button>
+          <button class="btn ghost" id="metrics-refresh" type="button">立即刷新</button>
+        </div>
+      </div>
+      <div class="stat-grid" id="metrics-stats"></div>
+      <div class="metrics-columns">
+        <section class="card">
+          <h3>KV 页池</h3>
+          <div id="kv-meters"></div>
+          <details>
+            <summary>查看 KV 数值</summary>
+            <table class="data-table" id="kv-table"></table>
+          </details>
+        </section>
+        <section class="card">
+          <h3>前缀缓存</h3>
+          <div id="cache-stats"></div>
+        </section>
+        <section class="card">
+          <h3>延迟与吞吐</h3>
+          <table class="data-table" id="latency-table"></table>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
