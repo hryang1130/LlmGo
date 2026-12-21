@@ -236,6 +236,7 @@ def experiment(
         batch=len(short_prompts), input_lengths=[len(p) for p in short_prompts],
         long_length=len(long_ids), short_tokens=short_tokens, inject_after=inject_after,
         rounds=rounds, policies={name: POLICIES[name] for name in names},
+        prefix_attention=core.config.prefix_attention,
         policy="engine scheduler only, greedy, fixed token budget, no EOS",
     )
 
@@ -305,6 +306,7 @@ def run_gpu(
     policy_names: list[str],
     short_tokens: int,
     inject_after: int,
+    prefix_attention: str = "padded",
 ) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("未检测到 CUDA，请使用魔搭 GPU 环境。仅验证流程可加 --smoke-test")
@@ -323,7 +325,10 @@ def run_gpu(
     )
     torch.manual_seed(17)
     dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    core = ModelCore(EngineConfig(str(model_path), device="cuda", dtype=dtype, num_pages=64))
+    core = ModelCore(EngineConfig(
+        str(model_path), device="cuda", dtype=dtype, num_pages=64,
+        prefix_attention=prefix_attention,
+    ))
 
     def prompt(label: str, n: int) -> list[int]:
         sample = (
@@ -345,6 +350,7 @@ def smoke_test(
     policy_names: list[str],
     short_tokens: int,
     inject_after: int,
+    prefix_attention: str = "padded",
 ) -> dict:
     """离线跑同样的调度、页账和结果写入流程，使用小型随机权重。"""
     from safetensors.torch import save_file
@@ -359,7 +365,7 @@ def smoke_test(
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "config.json").write_text(json.dumps(cfg), encoding="utf8")
         save_file(Qwen3ForCausalLM(cfg).state_dict(), str(Path(tmp) / "model.safetensors"))
-        core = ModelCore(EngineConfig(tmp))
+        core = ModelCore(EngineConfig(tmp, prefix_attention=prefix_attention))
     return experiment(
         core, [[i] * 128 for i in range(4)], [5] * 2048, path,
         rounds, policy_names, short_tokens, inject_after,
@@ -442,6 +448,8 @@ def main() -> None:
     ap.add_argument("--short-tokens", type=int, default=32, help="短请求输出 token 数")
     ap.add_argument("--inject-after", type=int, default=4,
                     help="短请求各生成多少 token 后注入长请求")
+    ap.add_argument("--prefix-attn", default="padded", choices=["padded", "split"],
+                    help="分块 prefill 的前缀 attention 实现")
     args = ap.parse_args()
 
     if args.rounds < 3:
@@ -480,15 +488,20 @@ def main() -> None:
             policies=names,
             short_tokens=args.short_tokens,
             inject_after=args.inject_after,
+            prefix_attention=args.prefix_attn,
         )
         (path / "versions.json").write_text(
             json.dumps(versions, indent=2, ensure_ascii=False), encoding="utf8"
         )
         if args.smoke_test:
-            summary = smoke_test(path, args.rounds, names, args.short_tokens, args.inject_after)
+            summary = smoke_test(
+                path, args.rounds, names, args.short_tokens, args.inject_after,
+                args.prefix_attn,
+            )
         else:
             summary = run_gpu(
-                args.model, path, args.rounds, names, args.short_tokens, args.inject_after
+                args.model, path, args.rounds, names, args.short_tokens, args.inject_after,
+                args.prefix_attn,
             )
         ok = report(path, summary, args.rounds, names, args.short_tokens, args.inject_after)
     except (Exception, KeyboardInterrupt):

@@ -46,6 +46,9 @@ python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16
 # 固定/自适应预算调度（默认 naive 保留 M1 基线）
 python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
     --schedule fixed --step-cap 2048 --chunk-cap 512 --prefill-budget 512
+# 分块前缀 attention 可选 padded（默认）或 split；诊断/调度实验同样支持 --prefix-attn
+python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
+    --schedule fixed --chunk-cap 512 --prefix-attention split
 
 # 网关指过来（一期 web/工作流界面照常可用）
 ENGINE_URL=http://127.0.0.1:8081 go run ./server

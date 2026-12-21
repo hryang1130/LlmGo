@@ -73,13 +73,14 @@ def test_logits_to_keep_matches_full():
     torch.testing.assert_close(last3, full[:, -3:], rtol=1e-4, atol=1e-5)
 
 
+@pytest.mark.parametrize("prefix_attention", ["padded", "split"])
 @pytest.mark.parametrize("length,chunk", [
     (1, 1), (255, 127), (256, 127), (257, 256), (513, 512), (513, 127),
 ])
-def test_prefill_prefix_matches_full_across_pages(length, chunk):
+def test_prefill_prefix_matches_full_across_pages(length, chunk, prefix_attention):
     torch.manual_seed(17)
     cfg = _small_cfg()
-    model = Qwen3ForCausalLM(cfg).eval()
+    model = Qwen3ForCausalLM(cfg, prefix_attention=prefix_attention).eval()
     ids = torch.randint(0, cfg["vocab_size"], (1, length),
                         generator=torch.Generator().manual_seed(123))
 

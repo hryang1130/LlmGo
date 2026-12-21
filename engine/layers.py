@@ -58,6 +58,47 @@ class RotaryEmbedding(nn.Module):
         return x * cos + self._rotate_half(x) * sin
 
 
+def prefix_chunk_attention(
+    q: torch.Tensor,  # [B, T, Hq, D]
+    k_prefix: torch.Tensor,  # [B, P, Hkv, D]
+    v_prefix: torch.Tensor,
+    k_cur: torch.Tensor,  # [B, T, Hkv, D]
+    v_cur: torch.Tensor,
+) -> torch.Tensor:
+    """前缀分块 attention：当前 T 个 query 看完整前缀 P + 当前块（因果）。
+
+    等价于把 q 前补 P 行零后做方阵 causal SDPA，但只计算当前 T 行的 attention，
+    避免 P^2 规模的无效计算；T 较小时（如 128）优势明显。
+    """
+    B, T, Hq, D = q.shape
+    Hkv = k_cur.shape[2]
+    if Hq != Hkv:
+        rep = Hq // Hkv
+        k_cur = k_cur.repeat_interleave(rep, dim=2)
+        v_cur = v_cur.repeat_interleave(rep, dim=2)
+        k_prefix = k_prefix.repeat_interleave(rep, dim=2)
+        v_prefix = v_prefix.repeat_interleave(rep, dim=2)
+    scale = D ** -0.5
+    qh = q.transpose(1, 2)  # [B, Hq, T, D]
+    kh_cur = k_cur.transpose(1, 2)
+    vh_cur = v_cur.transpose(1, 2)
+    kh_pref = k_prefix.transpose(1, 2)
+    vh_pref = v_prefix.transpose(1, 2)
+
+    scores_pref = torch.matmul(qh, kh_pref.transpose(-1, -2)).float() * scale
+    scores_cur = torch.matmul(qh, kh_cur.transpose(-1, -2)).float() * scale
+    causal = torch.ones(T, T, dtype=torch.bool, device=q.device).triu(1)
+    scores_cur = scores_cur.masked_fill(causal, float("-inf"))
+    scores = torch.cat([scores_pref, scores_cur], dim=-1)
+    weights = torch.softmax(scores, dim=-1).to(q.dtype)
+    P = k_prefix.shape[1]
+    out = (
+        torch.matmul(weights[..., :P], vh_pref)
+        + torch.matmul(weights[..., P:], vh_cur)
+    )
+    return out.transpose(1, 2)  # [B, T, Hq, D]
+
+
 def sdpa_attention(
     q: torch.Tensor,  # [B, Tq, Hq, D]
     k: torch.Tensor,  # [B, Tk, Hkv, D]

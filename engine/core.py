@@ -20,7 +20,8 @@ class ModelCore:
     def __init__(self, config: EngineConfig) -> None:
         self.config = config
         self.model = Qwen3ForCausalLM.from_pretrained(
-            config.model_path, device=config.device, dtype=config.dtype
+            config.model_path, device=config.device, dtype=config.dtype,
+            prefix_attention=config.prefix_attention,
         )
         cfg = self.model.cfg
         self.blocks = BlockManager(config.num_pages, config.page_size)

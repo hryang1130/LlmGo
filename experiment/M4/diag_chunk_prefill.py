@@ -16,7 +16,7 @@ import torch
 
 from engine.config import EngineConfig
 from engine.core import ModelCore
-from engine.layers import sdpa_attention
+from engine.layers import prefix_chunk_attention, sdpa_attention
 
 
 def _sync(device: torch.device) -> None:
@@ -169,6 +169,10 @@ def _bench_kernels(
     def current_causal():
         return sdpa_attention(q, k[:, past:], v[:, past:], causal=True)
 
+    def split_prefix():
+        return prefix_chunk_attention(q, k[:, :past], v[:, :past],
+                                      k[:, past:], v[:, past:])
+
     rows = [
         ("gather（list 页表，单层）", _time_ms(
             lambda: cache.gather(0, block_table, total), device, 5, repeat)),
@@ -179,6 +183,7 @@ def _bench_kernels(
         ("bool-mask SDPA（显式扩展 GQA）", _time_ms(masked_expanded, device, 2, repeat)),
         ("padding-Q causal SDPA", _time_ms(padded_causal, device, 2, repeat)),
         ("当前块 causal SDPA", _time_ms(current_causal, device, 2, repeat)),
+        ("split 前缀+当前块（手写）", _time_ms(split_prefix, device, 2, repeat)),
     ]
     return rows
 
@@ -233,6 +238,8 @@ def main() -> None:
     ap.add_argument("--chunk", type=int, default=512, help="分块大小")
     ap.add_argument("--repeat", type=int, default=5, help="计时重复次数")
     ap.add_argument("--skip-kernels", action="store_true", help="跳过单层 kernel 微基准")
+    ap.add_argument("--prefix-attn", default="padded", choices=["padded", "split"],
+                    help="分块 prefill 的前缀 attention 实现")
     args = ap.parse_args()
 
     device_name = args.device
@@ -250,14 +257,15 @@ def main() -> None:
     torch.manual_seed(17)
     core = ModelCore(EngineConfig(
         model_path=model_path, device=str(device), dtype=dtype,
-        num_pages=16, page_size=256,
+        num_pages=16, page_size=256, prefix_attention=args.prefix_attn,
     ))
     ids = torch.randint(
         0, core.model.cfg["vocab_size"], (args.length,),
         generator=torch.Generator().manual_seed(17),
     ).tolist()
     print(f"配置：length={args.length} chunk={args.chunk} repeat={args.repeat} "
-          f"dtype={dtype} pages={core.num_total_pages}", flush=True)
+          f"dtype={dtype} pages={core.num_total_pages} "
+          f"prefix_attention={args.prefix_attn}", flush=True)
 
     with torch.inference_mode():
         full_ms, split_ms, per_chunk = _bench_e2e(core, ids, args.chunk, device, args.repeat)

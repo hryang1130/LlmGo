@@ -315,13 +315,15 @@ def main() -> None:
     ap.add_argument("--itl-target", type=float, default=0.05)
     ap.add_argument("--itl-window", type=float, default=0.5)
     ap.add_argument("--itl-min-samples", type=int, default=32)
+    ap.add_argument("--prefix-attention", default="padded", choices=["padded", "split"])
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=8081)
     args = ap.parse_args()
 
     cfg = EngineConfig(model_path=args.model, device=args.device, dtype=_DTYPE[args.dtype],
                        page_size=args.page_size, num_pages=args.num_pages,
-                       max_model_len=args.max_model_len)
+                       max_model_len=args.max_model_len,
+                       prefix_attention=args.prefix_attention)
     core = ModelCore(cfg)
     tok = core.tokenizer
     stop_ids = {tok.eos_token_id} if tok.eos_token_id is not None else set()
@@ -344,7 +346,8 @@ def main() -> None:
     threading.Thread(target=sched.run, args=(app._stop,), daemon=True).start()
     print(f"[engine] listening on http://{args.host}:{args.port}  "
           f"model={args.model} pages={args.num_pages}x{args.page_size} "
-          f"batch<={args.max_batch_size} schedule={args.schedule}", flush=True)
+          f"batch<={args.max_batch_size} schedule={args.schedule} "
+          f"prefix_attn={args.prefix_attention}", flush=True)
     try:
         app._httpd.serve_forever()
     except KeyboardInterrupt:
