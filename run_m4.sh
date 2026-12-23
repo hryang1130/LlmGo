@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # M4 多轮前缀缓存实验一键脚本（不拉代码、不装依赖）
 # 用法（仓库根目录）：
-#   bash run_m4.sh                      # 默认从魔搭下载 Qwen3-0.6B
-#   bash run_m4.sh /path/to/Qwen3-0.6B  # 使用本地模型目录，跳过下载
+#   bash run_m4.sh                      # 默认从魔搭下载 Qwen3-4B
+#   bash run_m4.sh /path/to/Qwen3-4B  # 使用本地模型目录，跳过下载
 set -euo pipefail
 
 cd "$(dirname "$0")"

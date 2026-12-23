@@ -21,14 +21,14 @@
 所有 Python 脚本都从仓库根目录以模块方式运行，以便直接复用 `engine` 包：
 
 ```bash
-python -m experiment.M0.align_hf --model models/Qwen3-0.6B --tokens 32
-python -m experiment.M1.check_batch --model models/Qwen3-0.6B --steps 8
+python -m experiment.M0.align_hf --model models/Qwen3-4B --tokens 32
+python -m experiment.M1.check_batch --model models/Qwen3-4B --steps 8
 python -m experiment.M1.bench --num-requests 32 --concurrency 8 \
   --prompt-lens 64,256,768 --max-tokens 64
-python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-0.6B
-python -m experiment.M3.bench_schedule --model models/Qwen3-0.6B
-python -m experiment.M4.bench_prefix_cache --model models/Qwen3-0.6B
-python -m experiment.M5.compare_engines --model models/Qwen3-0.6B
+python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-4B
+python -m experiment.M3.bench_schedule --model models/Qwen3-4B
+python -m experiment.M4.bench_prefix_cache --model models/Qwen3-4B
+python -m experiment.M5.compare_engines --model models/Qwen3-4B
 ```
 
 M4 实验模块由根目录的 `python run.py` 调用（离线流程自检加 `--smoke-test`），

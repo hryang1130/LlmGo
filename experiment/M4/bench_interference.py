@@ -146,8 +146,8 @@ def run_gpu(model_path, path, rounds):
     print("GPU", torch.cuda.get_device_name(), "PyTorch", torch.__version__, flush=True)
     if model_path is None:
         from modelscope import snapshot_download
-        print("正在加载 Qwen/Qwen3-0.6B，首次运行需要下载权重", flush=True)
-        model_path = snapshot_download("Qwen/Qwen3-0.6B", allow_patterns=[
+        print("正在加载 Qwen/Qwen3-4B，首次运行需要下载权重", flush=True)
+        model_path = snapshot_download("Qwen/Qwen3-4B", allow_patterns=[
             "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
             "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json"])
     cfg = Path(model_path) / "config.json"

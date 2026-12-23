@@ -12,19 +12,19 @@ On a ModelScope GPU notebook, clone the repo and run these commands from the rep
 git clone <repo-url>
 cd LlmGo
 python -m pip install modelscope transformers safetensors
-python run.py   # downloads Qwen3-0.6B and runs the benchmark
+python run.py   # downloads Qwen3-4B and runs the benchmark
 ```
 
-`run.py` defines `main()` and orchestrates the run; the experiment logic lives in `experiment/M4/bench_interference.py`. Phase-specific scripts are grouped under `experiment/M0` through `experiment/M4`, while core engine code stays under `engine/`. The benchmark downloads Qwen3-0.6B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
+`run.py` defines `main()` and orchestrates the run; the experiment logic lives in `experiment/M4/bench_interference.py`. Phase-specific scripts are grouped under `experiment/M0` through `experiment/M4`, while core engine code stays under `engine/`. The benchmark downloads Qwen3-4B from ModelScope (BF16 when supported, else FP16), then runs 4 short requests under three conditions — no interference, a full 2048-token prompt, and 512-token chunks — for 3 rounds each, and writes a ZIP with per-step records and a summary.
 
 For a local offline check without weights, run `python run.py --smoke-test` (needs only PyTorch and safetensors). CPU regression tests run with `python -m pytest engine/tests -q`.
 
 ## Start the inference service
 
-Place HF weights and tokenizer files in `models/Qwen3-0.6B`. Start the executor on a CUDA host.
+Place HF weights and tokenizer files in `models/Qwen3-4B`. Start the executor on a CUDA host.
 
 ```bash
-python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 --host 127.0.0.1 --port 8081
+python -m engine.server --model models/Qwen3-4B --device cuda --dtype bfloat16 --host 127.0.0.1 --port 8081
 ```
 
 The optional [Go gateway](server/main.go) requires Go 1.22+. Run it in another terminal to listen on port 8080 by default.

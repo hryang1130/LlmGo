@@ -15,7 +15,7 @@ python run.py
    ```bash
    python -m pip install modelscope transformers safetensors
    ```
-3. 运行上面的一条命令。默认从魔搭下载或复用 Qwen3-0.6B，优先使用 BF16，设备不支持时使用 FP16。先验证、预热，再测 3 个场景各 3 轮。终端按组打印进度。
+3. 运行上面的一条命令。默认从魔搭下载或复用 Qwen3-4B，优先使用 BF16，设备不支持时使用 FP16。先验证、预热，再测 3 个场景各 3 轮。终端按组打印进度。
 4. 等到 `LLMGO_COMPLETE gpu`，刷新文件区，在输出目录中右键下载 `llmgo_gpu_时间戳_results.zip`。另有同名时间戳目录可查看原始文件。请先确认本地 ZIP 可以打开，再回到魔搭控制台停止 GPU 并核实状态为“已停止”。脚本不会自动关机。
 5. 将结果 ZIP 发到当前聊天或放入本机 `LlmGo\out\modelscope\`，保留完整原始数据。
 
@@ -36,9 +36,14 @@ python run.py
 
 ## 3. 可选参数与排错
 
+模型与显存提示（以 RTX 4080 16GB 为例，BF16）：
+- 推荐 **Qwen3-4B**：权重约 7.5 GiB，64 页 × 256 token = 16384 token 的 KV 池约 2.25 GiB（每 token 144 KiB），加上激活/工作区峰值约 11–12 GiB，可放进 16GB。
+- 若显存或内存吃紧，可用 **Qwen3-1.7B** 作为回退（权重约 3.4 GiB，每 token KV 112 KiB），把本地目录传给 `--model` 即可。
+- **Qwen3-8B** 仅 BF16 权重就约 15.2 GiB，再加 KV 池会超过 16GB，本引擎不支持量化权重，不建议在本卡运行。
+
 | 需要 | 操作 |
 |---|---|
-| 已有本地 HF 格式权重 | `python run.py --model /实际路径/Qwen3-0.6B`，跳过魔搭下载 |
+| 已有本地 HF 格式权重 | `python run.py --model /实际路径/Qwen3-4B`，跳过魔搭下载 |
 | 增加重复次数 | `python run.py --rounds 6`，共 18 组测量 |
 | 本地离线验证 | `python run.py --smoke-test`，只需 PyTorch 和 safetensors。输出标记为 `cpu_smoke`，仅用于检查流程 |
 | 缺少 Python 依赖 | 在 GPU 镜像默认终端运行 `python -m pip install modelscope transformers safetensors`。保留镜像自带的 CUDA 版 PyTorch |

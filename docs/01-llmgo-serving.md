@@ -30,7 +30,7 @@
 python -m pytest engine/tests -q
 
 # 有 CUDA 和本地权重时，直接启动执行器
-python -m engine.server --model models/Qwen3-0.6B \
+python -m engine.server --model models/Qwen3-4B \
   --device cuda --dtype bfloat16 --host 127.0.0.1 --port 8081 \
   --page-size 256 --num-pages 64 --max-model-len 4096 --max-batch-size 8
 ```

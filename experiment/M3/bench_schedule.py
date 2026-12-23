@@ -5,8 +5,8 @@
 对比短请求 ITL 与长请求 TTFT。不经过 HTTP 与分词，口径与 M4 干扰实验一致。
 
 用法（仓库根目录）：
-  python -m experiment.M3.bench_schedule                     # 魔搭 GPU，默认 Qwen3-0.6B
-  python -m experiment.M3.bench_schedule --model models/Qwen3-0.6B
+  python -m experiment.M3.bench_schedule                     # 魔搭 GPU，默认 Qwen3-4B
+  python -m experiment.M3.bench_schedule --model models/Qwen3-4B
   python -m experiment.M3.bench_schedule --smoke-test        # CPU 随机小模型离线自检
 """
 
@@ -320,8 +320,8 @@ def run_gpu(
     if model_path is None:
         from modelscope import snapshot_download
 
-        print("正在加载 Qwen/Qwen3-0.6B，首次运行需要下载权重", flush=True)
-        model_path = snapshot_download("Qwen/Qwen3-0.6B", allow_patterns=[
+        print("正在加载 Qwen/Qwen3-4B，首次运行需要下载权重", flush=True)
+        model_path = snapshot_download("Qwen/Qwen3-4B", allow_patterns=[
             "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
             "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json",
         ])
@@ -491,7 +491,7 @@ def main() -> None:
         versions.update(
             mode=label,
             model="random" if args.smoke_test else (
-                "local" if args.model else "Qwen/Qwen3-0.6B"
+                "local" if args.model else "Qwen/Qwen3-4B"
             ),
             script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             policies=names,

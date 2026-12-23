@@ -5,8 +5,8 @@
 不经过 HTTP 与分词；每个 case 开始前清空缓存，scheduler 用 naive 单请求模式隔离调度影响。
 
 用法（仓库根目录）：
-  python -m experiment.M4.bench_prefix_cache                 # 魔搭 GPU，默认 Qwen3-0.6B
-  python -m experiment.M4.bench_prefix_cache --model models/Qwen3-0.6B
+  python -m experiment.M4.bench_prefix_cache                 # 魔搭 GPU，默认 Qwen3-4B
+  python -m experiment.M4.bench_prefix_cache --model models/Qwen3-4B
   python -m experiment.M4.bench_prefix_cache --smoke-test    # CPU 随机小模型离线自检
 """
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import hashlib
 import importlib.metadata
 import json
@@ -305,11 +306,10 @@ def run_shared_cancel(
 
 
 @torch.inference_mode()
-def logits_alignment_check(
-    off_core: ModelCore, cache_core: ModelCore, streams: dict[str, list[int]],
-    page_size: int,
-) -> dict:
-    """缓存命中与无缓存全量 prefill 的末位置 logits 对齐检查。"""
+def reference_logits_for_check(
+    off_core: ModelCore, streams: dict[str, list[int]], page_size: int,
+) -> tuple[list[int], torch.Tensor]:
+    """无缓存全量 prefill 的参考末位置 logits（可先算完释放未缓存 core）。"""
     P = page_size
     prompt = _seg(streams["sys"], 3 * P) + _seg(streams["segA"], P) + _seg(streams["segB"], P)
     if off_core.prefix_cache is not None:
@@ -317,6 +317,14 @@ def logits_alignment_check(
     seq_ref = off_core.new_seq()
     ref = off_core.prefill(seq_ref, prompt, domain="logit-check")
     seq_ref.release()
+    return prompt, ref.detach().clone()
+
+
+@torch.inference_mode()
+def cached_logits_check(
+    cache_core: ModelCore, prompt: list[int], ref: torch.Tensor,
+) -> dict:
+    """缓存命中与参考 logits 对齐检查。"""
     if cache_core.prefix_cache is not None:
         cache_core.clear_prefix_cache()
     warm = cache_core.new_seq()
@@ -340,6 +348,28 @@ def logits_alignment_check(
         "free_pages": cache_core.num_free_pages,
         "total_pages": cache_core.num_total_pages,
     }
+
+
+def logits_alignment_check(
+    off_core: ModelCore, cache_core: ModelCore, streams: dict[str, list[int]],
+    page_size: int,
+) -> dict:
+    """缓存命中与无缓存全量 prefill 的末位置 logits 对齐检查。"""
+    prompt, ref = reference_logits_for_check(off_core, streams, page_size)
+    return cached_logits_check(cache_core, prompt, ref)
+
+
+def _release_core(core: ModelCore) -> None:
+    """释放 GPU 上的 model/KV 池，避免 16GB 卡同时驻留多个模型。"""
+    try:
+        if core.prefix_cache is not None:
+            core.clear_prefix_cache()
+    except Exception:
+        pass
+    del core
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def experiment(
@@ -377,29 +407,36 @@ def experiment(
 
     all_rows: list[dict] = []
     checks: dict[str, dict] = {}
-    cores = {"off": first_core}
-    for p in policy_names:
-        if p not in cores:
-            cores[p] = make_core(p)
-        rows, ck = run_policy(cores[p], cases, p, rounds, page_size)
+    shared_cancel: dict[str, dict] = {}
+    logits_check: dict[str, dict] = {}
+    cache_stats_by_policy: dict[str, dict | None] = {}
+    # 逐个策略创建/释放 core：Qwen3-4B 在 16GB 卡上不能同时驻留多个模型。
+    rows, ck = run_policy(first_core, cases, "off", rounds, page_size)
+    all_rows.extend(rows)
+    checks["off"] = ck
+    print(f"policy=off: {len(rows)} runs, free_ok={ck['free_pages_after_clear']}", flush=True)
+    shared_cancel["off"] = run_shared_cancel(first_core, streams, "off", page_size)
+    logit_prompt, ref_logits = reference_logits_for_check(first_core, streams, page_size)
+    cache_stats_by_policy["off"] = None
+    _release_core(first_core)
+    del first_core
+    for p in policy_names[1:]:
+        core = make_core(p)
+        rows, ck = run_policy(core, cases, p, rounds, page_size)
         all_rows.extend(rows)
         checks[p] = ck
         print(f"policy={p}: {len(rows)} runs, free_ok={ck['free_pages_after_clear']}", flush=True)
+        shared_cancel[p] = run_shared_cancel(core, streams, p, page_size)
+        logits_check[p] = cached_logits_check(core, logit_prompt, ref_logits)
+        cache_stats_by_policy[p] = (
+            core.prefix_cache.summary() if core.prefix_cache is not None else None
+        )
+        _release_core(core)
+        del core
 
     with (path / "runs.jsonl").open("w", encoding="utf8") as fp:
         for row in all_rows:
             fp.write(json.dumps(row, ensure_ascii=False) + "\n")
-
-    # 共享前缀并发取消 + 命中/无缓存 logits 对齐检查
-    shared_cancel: dict[str, dict] = {}
-    for p in policy_names:
-        shared_cancel[p] = run_shared_cancel(cores[p], streams, p, page_size)
-    logits_check: dict[str, dict] = {}
-    off_core = cores["off"]
-    for p in policy_names:
-        if p == "off":
-            continue
-        logits_check[p] = logits_alignment_check(off_core, cores[p], streams, page_size)
 
     # 汇总：每个 policy × case × turn 的中位数
     summary: dict = {"policies": {}}
@@ -443,10 +480,7 @@ def experiment(
             "total_prefix_tokens": totals["prefix_tokens"],
             "total_recompute_tokens": totals["recompute_tokens"],
             "cases": case_totals,
-            "cache_stats": (
-                cores[p].prefix_cache.summary()
-                if cores[p].prefix_cache is not None else None
-            ),
+            "cache_stats": cache_stats_by_policy[p],
         }
         summary["policies"][p] = {"cases": cases_summary, "stats": stats}
     summary["shared_cancel"] = shared_cancel
@@ -576,7 +610,7 @@ def make_gpu_factory(model_path: str | None, dtype: torch.dtype, num_pages: int,
     if model_path is None:
         from modelscope import snapshot_download
 
-        model_path = snapshot_download("Qwen/Qwen3-0.6B", allow_patterns=[
+        model_path = snapshot_download("Qwen/Qwen3-4B", allow_patterns=[
             "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
             "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json",
         ])
@@ -664,7 +698,7 @@ def main() -> None:
         versions.update(
             mode=label, device=device_name if not args.smoke_test else "cpu",
             torch=str(torch.__version__), python=platform.python_version(),
-            model="random" if args.smoke_test else (args.model or "Qwen/Qwen3-0.6B"),
+            model="random" if args.smoke_test else (args.model or "Qwen/Qwen3-4B"),
             page_size=page_size, rounds=args.rounds, policies=policies,
             script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         )

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 一键验证 split 前缀分块 attention：回归测试 + 4 组 diag + M3 split 调度对照
 # 用法（仓库根目录）：
-#   bash run.sh                      # 默认从魔搭下载 Qwen3-0.6B
-#   bash run.sh /path/to/Qwen3-0.6B  # 使用本地模型目录，跳过下载
+#   bash run.sh                      # 默认从魔搭下载 Qwen3-4B
+#   bash run.sh /path/to/Qwen3-4B  # 使用本地模型目录，跳过下载
 set -euo pipefail
 
 cd "$(dirname "$0")"

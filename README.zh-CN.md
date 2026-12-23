@@ -12,19 +12,19 @@
 git clone <repo-url>
 cd LlmGo
 python -m pip install modelscope transformers safetensors
-python run.py   # 下载 Qwen3-0.6B 并运行 benchmark
+python run.py   # 下载 Qwen3-4B 并运行 benchmark
 ```
 
-`run.py` 定义了 `main()` 并负责编排，实验逻辑在 `experiment/M4/bench_interference.py`。分阶段脚本统一放在 `experiment/M0` 至 `experiment/M4`，核心引擎代码保留在 `engine/`。脚本从魔搭下载 Qwen3-0.6B（支持时优先 BF16，否则 FP16），用 4 条短请求对照无干扰、2048 token 整段输入和 512 token 分块输入三种场景，每组运行 3 轮，当前目录生成包含逐步记录和汇总表的 ZIP。
+`run.py` 定义了 `main()` 并负责编排，实验逻辑在 `experiment/M4/bench_interference.py`。分阶段脚本统一放在 `experiment/M0` 至 `experiment/M4`，核心引擎代码保留在 `engine/`。脚本从魔搭下载 Qwen3-4B（支持时优先 BF16，否则 FP16），用 4 条短请求对照无干扰、2048 token 整段输入和 512 token 分块输入三种场景，每组运行 3 轮，当前目录生成包含逐步记录和汇总表的 ZIP。
 
 无需权重的本地离线自检：`python run.py --smoke-test`（仅需 PyTorch 和 safetensors）。CPU 回归测试：`python -m pytest engine/tests -q`。
 
 ## 启动推理服务
 
-将 HF 权重与分词器放到 `models/Qwen3-0.6B`。在有 CUDA 的机器上启动执行器。
+将 HF 权重与分词器放到 `models/Qwen3-4B`。在有 CUDA 的机器上启动执行器。
 
 ```bash
-python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 --host 127.0.0.1 --port 8081
+python -m engine.server --model models/Qwen3-4B --device cuda --dtype bfloat16 --host 127.0.0.1 --port 8081
 ```
 
 可选的 [Go 网关](server/main.go) 需要 Go 1.22+。在另一个终端执行以下命令，默认监听 8080。

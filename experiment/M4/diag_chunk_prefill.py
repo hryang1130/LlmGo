@@ -2,8 +2,8 @@
 
 脚本只做计时分析，不写入正式结果包；用于定位 512 分块比整段 2048 慢的原因。
 用法：
-  python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-0.6B
-  python -m experiment.M4.diag_chunk_prefill          # 默认从魔搭下载 Qwen3-0.6B
+  python -m experiment.M4.diag_chunk_prefill --model models/Qwen3-4B
+  python -m experiment.M4.diag_chunk_prefill          # 默认从魔搭下载 Qwen3-4B
 """
 
 from __future__ import annotations
@@ -223,8 +223,8 @@ def _resolve_model(model_path: str | None) -> str:
         return model_path
     from modelscope import snapshot_download
 
-    print("正在加载 Qwen/Qwen3-0.6B，首次运行需要下载权重", flush=True)
-    return snapshot_download("Qwen/Qwen3-0.6B", allow_patterns=[
+    print("正在加载 Qwen/Qwen3-4B，首次运行需要下载权重", flush=True)
+    return snapshot_download("Qwen/Qwen3-4B", allow_patterns=[
         "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
         "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json",
     ])
@@ -232,7 +232,7 @@ def _resolve_model(model_path: str | None) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="分块 prefill 耗时拆分诊断")
-    ap.add_argument("--model", help="本地 HF 权重目录，省略则从魔搭下载 Qwen3-0.6B")
+    ap.add_argument("--model", help="本地 HF 权重目录，省略则从魔搭下载 Qwen3-4B")
     ap.add_argument("--device", default="auto", help="auto | cuda | cpu")
     ap.add_argument("--length", type=int, default=2048, help="诊断用的长输入 token 数")
     ap.add_argument("--chunk", type=int, default=512, help="分块大小")

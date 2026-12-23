@@ -380,12 +380,12 @@ class _EngineHTTPServer(ThreadingHTTPServer):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="models/Qwen3-0.6B")
+    ap.add_argument("--model", default="models/Qwen3-4B")
     ap.add_argument("--model-name", default="qwen3-0.6b")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--dtype", default="bfloat16", choices=list(_DTYPE))
     ap.add_argument("--page-size", type=int, default=256)
-    ap.add_argument("--num-pages", type=int, default=256)
+    ap.add_argument("--num-pages", type=int, default=64)
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--max-batch-size", type=int, default=8)
     ap.add_argument("--reserve-pages", type=int, default=1)

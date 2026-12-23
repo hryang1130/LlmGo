@@ -1,17 +1,40 @@
 #!/usr/bin/env bash
-# 启动 LlmGo M1 基线版本（naive 连续批 + 无前缀缓存 + padded attention）
+# 启动 LlmGo M1 基线版本（baseline profile：naive 连续批 + 无前缀缓存）
 # 用法：
-#   bash run_baseline.sh                      # 默认模型 models/Qwen3-0.6B
-#   bash run_baseline.sh /path/to/Qwen3-0.6B
+#   bash run_baseline.sh                      # 默认模型 models/Qwen3-4B，首次自动下载
+#   bash run_baseline.sh /path/to/Qwen3-4B    # 本地模型目录
+# 可选环境变量：DEVICE=cuda DTYPE=bfloat16 PORT=8081 NUM_PAGES=64
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MODEL="${MODEL_PATH:-${1:-models/Qwen3-0.6B}}"
+if [ -z "${MODEL_PATH:-}" ] && [ -z "${1:-}" ]; then
+  MODEL="models/Qwen3-4B"
+  AUTO_DOWNLOAD=1
+else
+  MODEL="${MODEL_PATH:-${1:-}}"
+  AUTO_DOWNLOAD=0
+fi
+
+if [ ! -d "$MODEL" ]; then
+  if [ "$AUTO_DOWNLOAD" = "1" ]; then
+    echo "模型目录不存在，首次从魔搭下载 Qwen/Qwen3-4B 到 $MODEL ..."
+    python - <<'DOWNLOAD'
+from modelscope import snapshot_download
+snapshot_download("Qwen/Qwen3-4B", local_dir="models/Qwen3-4B", allow_patterns=[
+    "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
+    "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json"])
+DOWNLOAD
+  else
+    echo "模型目录不存在: $MODEL" >&2
+    exit 1
+  fi
+fi
+
 DEVICE="${DEVICE:-cuda}"
 DTYPE="${DTYPE:-bfloat16}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8081}"
-NUM_PAGES="${NUM_PAGES:-256}"
+NUM_PAGES="${NUM_PAGES:-64}"
 PAGE_SIZE="${PAGE_SIZE:-256}"
 MAX_BATCH_SIZE="${MAX_BATCH_SIZE:-8}"
 

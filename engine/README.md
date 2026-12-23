@@ -45,13 +45,13 @@ M0 修复记录：物理槽分配曾在每层 attention 内执行，28 层使 `n
 ```bash
 # 单机起服务（默认即实测最佳配置：fixed512 分块调度 + LRU 前缀缓存 + padded 前缀 attention）
 # 浏览器打开 http://127.0.0.1:8081/ 使用内置 WebUI（对话 / 压测 / 实时指标）
-python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
-    --num-pages 256 --page-size 256 --max-batch-size 8 --port 8081
+python -m engine.server --model models/Qwen3-4B --device cuda --dtype bfloat16 \
+    --num-pages 64 --page-size 256 --max-batch-size 8 --port 8081
 # 需要 M1 基线时显式切回 naive + 关闭前缀缓存
-python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
+python -m engine.server --model models/Qwen3-4B --device cuda --dtype bfloat16 \
     --schedule naive --prefix-cache off
 # 分块前缀 attention 可选 padded（默认）或 split；诊断/调度实验同样支持 --prefix-attn
-python -m engine.server --model models/Qwen3-0.6B --device cuda --dtype bfloat16 \
+python -m engine.server --model models/Qwen3-4B --device cuda --dtype bfloat16 \
     --schedule fixed --chunk-cap 512 --prefix-attention split
 
 # 网关指过来（一期 web/工作流界面照常可用）
@@ -60,6 +60,10 @@ ENGINE_URL=http://127.0.0.1:8081 go run ./server
 # 压测
 python -m experiment.M1.bench --num-requests 32 --concurrency 8 --prompt-lens 64,256,768 --max-tokens 64
 ```
+
+Qwen3-4B BF16 在 16GB 卡（如 RTX 4080）上请使用默认 `--num-pages 64`（KV 约 2.25 GiB）；
+`--num-pages 256` 的 KV 约 9 GiB，与 4B 权重叠加会超出 16GB。显存不足时可用
+Qwen3-1.7B（通过 `--model` 指定本地目录）；Qwen3-8B BF16 权重约 15.2 GiB，不适合 16GB 卡。
 
 一键环境 + 全量验收（HKU CS GPU Farm，Slurm）：
 

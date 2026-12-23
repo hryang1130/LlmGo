@@ -7,7 +7,7 @@
 4. HTTP 端到端压测（GPU 模式）：用修正后的 M1 bench 对两个 profile 各跑一次。
 
 用法（仓库根目录）：
-  python -m experiment.M5.compare_engines              # 魔搭 GPU，默认 Qwen3-0.6B
+  python -m experiment.M5.compare_engines              # 魔搭 GPU，默认 Qwen3-4B
   python -m experiment.M5.compare_engines --smoke-test # CPU 随机小模型离线自检
   python -m experiment.M5.compare_engines --http       # 额外运行 HTTP 端到端压测
 """
@@ -105,20 +105,13 @@ def scenario_burst(
                       prefix_cache="off")
     short_prompts = [_prompt_ids(base, i, 128, smoke) for i in range(4)]
     long_ids = _prompt_ids(base, 5, 2048, smoke)
-    opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size,
-                     prefix_cache="off")
-    cores = {"baseline": base, "optimized": opt}
     rows: list[dict] = []
     steps_rows: list[dict] = []
-    for repeat in range(rounds):
-        order = ["baseline", "optimized"] if repeat % 2 == 0 else ["optimized", "baseline"]
-        for profile in order:
-            core = cores[profile]
-            if core.prefix_cache is not None:
-                core.clear_prefix_cache()
-            policy_name = "naive" if profile == "baseline" else "fixed512"
+    # 逐 profile 运行并释放 core，避免 16GB 卡同时驻留两份模型 + KV 池。
+    for profile, core in (("baseline", base),):
+        for repeat in range(rounds):
             row = m3.run_policy(
-                core, short_prompts, long_ids, policy_name,
+                core, short_prompts, long_ids, "naive",
                 short_tokens=32, inject_after=4, queue_policy="fifo",
             )
             steps = row.pop("steps")
@@ -127,6 +120,25 @@ def scenario_burst(
             for idx, st in enumerate(steps):
                 steps_rows.append({"scenario": "burst", "profile": profile, "repeat": repeat,
                                    "step": idx, **st})
+    _cleanup([base], device)
+    del base
+    opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size,
+                     prefix_cache="off")
+    try:
+        for repeat in range(rounds):
+            row = m3.run_policy(
+                opt, short_prompts, long_ids, "fixed512",
+                short_tokens=32, inject_after=4, queue_policy="fifo",
+            )
+            steps = row.pop("steps")
+            row.update(profile="optimized", repeat=repeat, config=resolve_profile("optimized"))
+            rows.append(row)
+            for idx, st in enumerate(steps):
+                steps_rows.append({"scenario": "burst", "profile": "optimized",
+                                   "repeat": repeat, "step": idx, **st})
+    finally:
+        _cleanup([opt], device)
+        del opt
     base_map = {(r["repeat"]): r for r in rows if r["profile"] == "baseline"}
     same_short = all(
         r["short_ids"] == base_map[r["repeat"]]["short_ids"]
@@ -158,7 +170,6 @@ def scenario_burst(
         "same_long_token": same_long,
         "free_pages_ok": free_ok,
     }
-    _cleanup([base, opt], device)
     return {"summary": summary, "rows": rows, "checks": checks}, steps_rows, checks
 
 
@@ -168,16 +179,23 @@ def scenario_prefix_cache(
     rounds: int, page_size: int, num_pages: int = 64,
 ) -> tuple[dict, list[dict], dict]:
     base = _make_core(model_path, "baseline", device, dtype, num_pages, page_size)
-    opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size)
     streams = m4._make_streams(base, smoke, total_len=12 * page_size)
     cases = m4.build_cases(streams, page_size, base.model.cfg["vocab_size"])
     base_rows, base_ck = m4.run_policy(base, cases, "off", rounds, page_size)
-    opt_rows, opt_ck = m4.run_policy(opt, cases, "lru", rounds, page_size)
-    shared = {
-        "baseline": m4.run_shared_cancel(base, streams, "off", page_size),
-        "optimized": m4.run_shared_cancel(opt, streams, "lru", page_size),
-    }
-    logits = m4.logits_alignment_check(base, opt, streams, page_size)
+    shared_base = m4.run_shared_cancel(base, streams, "off", page_size)
+    logit_prompt, ref_logits = m4.reference_logits_for_check(base, streams, page_size)
+    _cleanup([base], device)
+    del base
+    opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size)
+    try:
+        opt_rows, opt_ck = m4.run_policy(opt, cases, "lru", rounds, page_size)
+        shared_opt = m4.run_shared_cancel(opt, streams, "lru", page_size)
+        logits = m4.cached_logits_check(opt, logit_prompt, ref_logits)
+        opt_cache_stats = opt.prefix_cache.summary() if opt.prefix_cache is not None else None
+    finally:
+        _cleanup([opt], device)
+        del opt
+    shared = {"baseline": shared_base, "optimized": shared_opt}
     all_rows: list[dict] = []
     for profile, rows in (("baseline", base_rows), ("optimized", opt_rows)):
         for r in rows:
@@ -229,9 +247,7 @@ def scenario_prefix_cache(
                 "total_prefix_tokens": totals["prefix_tokens"],
                 "total_recompute_tokens": totals["recompute_tokens"],
                 "cases": case_totals,
-                "cache_stats": (opt.prefix_cache.summary()
-                                if profile == "optimized" and opt.prefix_cache is not None
-                                else None),
+                "cache_stats": (opt_cache_stats if profile == "optimized" else None),
             },
         }
     checks = {
@@ -247,7 +263,6 @@ def scenario_prefix_cache(
         "logits_ok": bool(logits["ok"]),
         "logits_relative_l2": round(logits["relative_l2"], 6),
     }
-    _cleanup([base, opt], device)
     return {
         "summary": summary,
         "shared_cancel": shared,
@@ -318,12 +333,17 @@ def scenario_capacity(
 ) -> tuple[dict, dict]:
     base = _make_core(model_path, "baseline", device, dtype, num_pages, page_size,
                       prefix_cache="off")
+    base_result = _run_capacity(base, "baseline", page_size)
+    _cleanup([base], device)
+    del base
     opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size,
                      prefix_cache="off")
-    result = {
-        "baseline": _run_capacity(base, "baseline", page_size),
-        "optimized": _run_capacity(opt, "optimized", page_size),
-    }
+    try:
+        opt_result = _run_capacity(opt, "optimized", page_size)
+    finally:
+        _cleanup([opt], device)
+        del opt
+    result = {"baseline": base_result, "optimized": opt_result}
     # 基线失败/完成与优化版输出一致性
     base_out = {r["id"]: r["out_ids"] for r in result["baseline"]["requests"]}
     opt_out = {r["id"]: r["out_ids"] for r in result["optimized"]["requests"]}
@@ -343,7 +363,6 @@ def scenario_capacity(
         "common_output_match": all(base_out[i] == opt_out[i] for i in common_ids),
         "preemption_exercised": result["optimized"]["preemptions"] > 0,
     }
-    _cleanup([base, opt], device)
     return result, checks
 
 
@@ -828,8 +847,8 @@ def main() -> None:
             if model_path is None:
                 from modelscope import snapshot_download
 
-                print("正在加载 Qwen/Qwen3-0.6B，首次运行需要下载权重", flush=True)
-                model_path = snapshot_download("Qwen/Qwen3-0.6B", allow_patterns=[
+                print("正在加载 Qwen/Qwen3-4B，首次运行需要下载权重", flush=True)
+                model_path = snapshot_download("Qwen/Qwen3-4B", allow_patterns=[
                     "*.json", "*.safetensors", "*.txt", "*.model", "*.jinja",
                     "vocab.json", "merges.txt", "tokenizer.json", "tokenizer_config.json",
                 ])

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LlmGo 单卡长输入干扰实验 · 唯一交付入口。
 
-直接 `python run.py` 运行，默认从魔搭加载 Qwen3-0.6B。
+直接 `python run.py` 运行，默认从魔搭加载 Qwen3-4B。
 实验逻辑在 experiment/M4/bench_interference.py，本文件只负责编排。
 """
 import argparse
@@ -18,7 +18,7 @@ from experiment.M4.bench_interference import run_gpu, smoke_test, report
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="LlmGo 单卡长输入干扰实验，默认从魔搭加载 Qwen3-0.6B"
+        description="LlmGo 单卡长输入干扰实验，默认从魔搭加载 Qwen3-4B"
     )
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--model", help="使用本地 HF 权重目录，跳过下载")
@@ -46,7 +46,7 @@ def main() -> None:
                 versions[pkg] = None
         versions.update(
             mode=label,
-            model="random" if args.smoke_test else ("local" if args.model else "Qwen/Qwen3-0.6B"),
+            model="random" if args.smoke_test else ("local" if args.model else "Qwen/Qwen3-4B"),
             script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         )
         (path / "versions.json").write_text(json.dumps(versions, indent=2), encoding="utf8")

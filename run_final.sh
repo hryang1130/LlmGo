@@ -2,8 +2,8 @@
 # M5 最终对比实验：baseline（M1 基线）vs optimized（新推理引擎）
 # 产出 out/final_gpu_<时间戳>/ 与 out/final_gpu_<时间戳>_results.zip
 # 用法（仓库根目录）：
-#   bash run_final.sh                      # 默认从魔搭下载 Qwen3-0.6B
-#   bash run_final.sh /path/to/Qwen3-0.6B  # 使用本地模型目录
+#   bash run_final.sh                      # 默认从魔搭下载 Qwen3-4B
+#   bash run_final.sh /path/to/Qwen3-4B  # 使用本地模型目录
 set -euo pipefail
 cd "$(dirname "$0")"
 
