@@ -121,7 +121,9 @@ def scenario_burst(
                 steps_rows.append({"scenario": "burst", "profile": profile, "repeat": repeat,
                                    "step": idx, **st})
     _cleanup([base], device)
-    del base
+    del core, base
+    gc.collect()
+    torch.cuda.empty_cache()
     opt = _make_core(model_path, "optimized", device, dtype, num_pages, page_size,
                      prefix_cache="off")
     try:
@@ -725,6 +727,9 @@ def run_experiment(
         if smoke:
             http_result = {"skipped": "smoke-test 不启动 HTTP 服务"}
         else:
+            # 归还前三个场景预留的显存，避免 HTTP 子进程（server）加载模型时 OOM。
+            gc.collect()
+            torch.cuda.empty_cache()
             http_result, http_checks = scenario_http(
                 str(model_path), device, dtype_name, output, page_size, 64,
             )
